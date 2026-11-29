@@ -1,0 +1,36 @@
+Drishti Mitra
+Copyright 2026 Drishti Mitra contributors
+
+This product includes software and model weights developed by third parties:
+
+1. MediaPipe Tasks Vision
+   Copyright 2023 The MediaPipe Authors
+   Licensed under the Apache License, Version 2.0.
+   https://github.com/google-ai-edge/mediapipe
+
+2. EfficientDet-Lite2 object detection model (int8, COCO)
+   Copyright 2020 The TensorFlow Authors
+   Licensed under the Apache License, Version 2.0.
+   Model source:
+   https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite
+   The model file in app/src/main/assets/efficientdet_lite2_int8.tflite
+   has SHA-256:
+   b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896
+
+3. AndroidX, Jetpack Compose, CameraX
+   Copyright The Android Open Source Project
+   Licensed under the Apache License, Version 2.0.
+   https://developer.android.com/jetpack
+
+4. Plus Jakarta Sans font
+   Copyright 2020 The Plus Jakarta Sans Project Authors
+   Licensed under the SIL Open Font License, Version 1.1.
+   See licenses/OFL-PlusJakartaSans.txt.
+
+5. JetBrains Mono font
+   Copyright 2020 The JetBrains Mono Project Authors
+   Licensed under the SIL Open Font License, Version 1.1.
+   See licenses/OFL-JetBrainsMono.txt.
+
+The full Apache License, Version 2.0 is in LICENSE.
+

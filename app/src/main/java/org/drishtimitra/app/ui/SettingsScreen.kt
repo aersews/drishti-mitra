@@ -1,0 +1,383 @@
+package org.drishtimitra.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import org.drishtimitra.app.domain.AppLanguage
+import org.drishtimitra.app.domain.PhraseBook
+import org.drishtimitra.app.domain.SpeechSpeed
+import org.drishtimitra.app.ui.theme.Amber
+import org.drishtimitra.app.ui.theme.Border
+import org.drishtimitra.app.ui.theme.Danger
+import org.drishtimitra.app.ui.theme.Info
+import org.drishtimitra.app.ui.theme.OnAmber
+import org.drishtimitra.app.ui.theme.Success
+import org.drishtimitra.app.ui.theme.SurfaceRaised
+import org.drishtimitra.app.ui.theme.TextPrimary
+import org.drishtimitra.app.ui.theme.TextSecondary
+
+@Composable
+fun SettingsScreen(
+    state: DrishtiUiState,
+    onBack: () -> Unit,
+    onSetLanguage: (AppLanguage) -> Unit,
+    onSetSpeed: (SpeechSpeed) -> Unit,
+    onAutoAlerts: (Boolean) -> Unit,
+    onVibration: (Boolean) -> Unit,
+    onReplayTutorial: () -> Unit,
+    onOpenPhoneSettings: () -> Unit,
+    onOpenSpeechSettings: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val language = state.language
+
+    AppBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("settings_screen")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .heightIn(min = 56.dp)
+                        .testTag("settings_back_button")
+                        .semantics { contentDescription = PhraseBook.back.forLanguage(language) },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(2.dp, Border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                }
+                Text(
+                    text = PhraseBook.settings.forLanguage(language),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = TextPrimary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SectionCard {
+                    Text(
+                        text = PhraseBook.languageLabel.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Amber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LanguageChip(
+                            label = "हिन्दी",
+                            selected = language == AppLanguage.HINDI,
+                            testTag = "settings_language_hindi",
+                            onClick = { onSetLanguage(AppLanguage.HINDI) }
+                        )
+                        LanguageChip(
+                            label = "English",
+                            selected = language == AppLanguage.ENGLISH,
+                            testTag = "settings_language_english",
+                            onClick = { onSetLanguage(AppLanguage.ENGLISH) }
+                        )
+                    }
+                    if (!state.hindiAvailable) {
+                        Text(
+                            text = PhraseBook.hindiVoiceMissing.forLanguage(AppLanguage.ENGLISH),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Danger
+                        )
+                    }
+                }
+
+                SectionCard {
+                    Text(
+                        text = PhraseBook.speedLabel.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Amber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SpeechSpeed.entries.forEach { speed ->
+                            FilterChip(
+                                selected = state.speed == speed,
+                                onClick = { onSetSpeed(speed) },
+                                label = { Text(speed.label(language)) },
+                                modifier = Modifier
+                                    .heightIn(min = 52.dp)
+                                    .testTag("settings_speed_${speed.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Amber,
+                                    selectedLabelColor = OnAmber,
+                                    containerColor = SurfaceRaised,
+                                    labelColor = TextPrimary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = state.speed == speed,
+                                    borderColor = Border,
+                                    selectedBorderColor = Amber
+                                )
+                            )
+                        }
+                    }
+                }
+
+                SectionCard {
+                    ToggleRow(
+                        title = PhraseBook.autoAlertsLabel.forLanguage(language),
+                        checked = state.autoAlerts,
+                        onCheckedChange = onAutoAlerts,
+                        testTag = "settings_auto_alerts"
+                    )
+                    ToggleRow(
+                        title = PhraseBook.vibrationLabel.forLanguage(language),
+                        checked = state.vibration,
+                        onCheckedChange = onVibration,
+                        testTag = "settings_vibration"
+                    )
+                }
+
+                SectionCard(borderColor = Danger) {
+                    Text(
+                        text = PhraseBook.safetyLimits.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Danger
+                    )
+                    Text(
+                        text = PhraseBook.safety.forLanguage(language),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                }
+
+                SectionCard(borderColor = Border) {
+                    Text(
+                        text = PhraseBook.about.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Info
+                    )
+                    Text(
+                        text = "EfficientDet-Lite2 int8 · COCO",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Version 2.0.0 · On-device vision",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = when {
+                            state.modelReady -> if (language == AppLanguage.HINDI) {
+                                "मॉडल तैयार है"
+                            } else {
+                                "Model ready"
+                            }
+                            state.modelError != null -> if (language == AppLanguage.HINDI) {
+                                "मॉडल उपलब्ध नहीं"
+                            } else {
+                                "Model unavailable"
+                            }
+                            else -> if (language == AppLanguage.HINDI) {
+                                "मॉडल लोड हो रहा है"
+                            } else {
+                                "Model loading"
+                            }
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            state.modelReady -> Success
+                            state.modelError != null -> Danger
+                            else -> Amber
+                        }
+                    )
+                    if (state.lastLatencyMs > 0L) {
+                        Text(
+                            text = "Last frame: ${state.lastLatencyMs} ms",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Text(
+                        text = if (state.ttsAvailable) {
+                            if (state.hindiAvailable) {
+                                if (language == AppLanguage.HINDI) "आवाज़: हिन्दी उपलब्ध" else "Speech: Hindi available"
+                            } else {
+                                if (language == AppLanguage.HINDI) "आवाज़: अंग्रेज़ी" else "Speech: English only"
+                            }
+                        } else {
+                            if (language == AppLanguage.HINDI) "आवाज़ उपलब्ध नहीं" else "Speech unavailable"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                }
+
+                Button(
+                    onClick = onReplayTutorial,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .testTag("settings_replay_tutorial")
+                        .semantics { contentDescription = PhraseBook.replayTutorial.forLanguage(language) },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Amber,
+                        contentColor = OnAmber
+                    )
+                ) {
+                    Text(
+                        text = PhraseBook.replayTutorial.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenSpeechSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_speech_settings"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(2.dp, Border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                ) {
+                    Text(PhraseBook.speechSettings.forLanguage(language))
+                }
+
+                OutlinedButton(
+                    onClick = onOpenPhoneSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_phone_settings"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(2.dp, Border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                ) {
+                    Text(PhraseBook.openSettings.forLanguage(language))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageChip(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+        } else {
+            null
+        },
+        modifier = Modifier
+            .heightIn(min = 54.dp)
+            .testTag(testTag),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = Amber,
+            selectedLabelColor = OnAmber,
+            selectedLeadingIconColor = OnAmber,
+            containerColor = SurfaceRaised,
+            labelColor = TextPrimary
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = Border,
+            selectedBorderColor = Amber
+        )
+    )
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp)
+            .testTag(testTag)
+            .semantics { contentDescription = title },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = OnAmber,
+                checkedTrackColor = Amber,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceRaised
+            )
+        )
+    }
+}

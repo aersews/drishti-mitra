@@ -1,0 +1,435 @@
+package org.drishtimitra.app.ui
+
+import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.drishtimitra.app.domain.AlertTracker
+import org.drishtimitra.app.domain.AppLanguage
+import org.drishtimitra.app.domain.DistanceBand
+import org.drishtimitra.app.domain.FrameResult
+import org.drishtimitra.app.domain.PhraseBook
+import org.drishtimitra.app.domain.SpeechSpeed
+import org.drishtimitra.app.domain.SpokenText
+import org.drishtimitra.app.speech.SpeechController
+import org.drishtimitra.app.vision.CameraAnalyzer
+import org.drishtimitra.app.vision.ObjectDetectorEngine
+
+enum class Screen {
+    ONBOARDING,
+    MAIN,
+    SETTINGS
+}
+
+data class DrishtiUiState(
+    val screen: Screen = Screen.ONBOARDING,
+    val language: AppLanguage = AppLanguage.HINDI,
+    val spokenLanguage: AppLanguage = AppLanguage.HINDI,
+    val speed: SpeechSpeed = SpeechSpeed.NORMAL,
+    val autoAlerts: Boolean = true,
+    val vibration: Boolean = true,
+    val modelReady: Boolean = false,
+    val modelError: String? = null,
+    val cameraPermission: Boolean = false,
+    val cameraReady: Boolean = false,
+    val cameraError: String? = null,
+    val ttsAvailable: Boolean = true,
+    val ttsReady: Boolean = false,
+    val hindiAvailable: Boolean = true,
+    val isListening: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val lastMessage: String = "",
+    val lastLatencyMs: Long = 0L
+)
+
+class DrishtiViewModel(application: Application) : AndroidViewModel(application) {
+
+    companion object {
+        private const val PREFS = "drishti_mitra_v2"
+        private const val KEY_ONBOARDING = "onboarding_done"
+        private const val KEY_LANGUAGE = "language"
+        private const val KEY_SPEED = "speed"
+        private const val KEY_AUTO_ALERTS = "auto_alerts"
+        private const val KEY_VIBRATION = "vibration"
+    }
+
+    private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val tracker = AlertTracker()
+
+    @Volatile
+    private var detector: ObjectDetectorEngine? = null
+
+    val cameraAnalyzer = CameraAnalyzer(
+        engineProvider = { detector },
+        onResult = ::onFrame,
+        onError = ::onAnalyzerError
+    )
+
+    private val speech: SpeechController
+    private var lastLatencyUpdateAt = 0L
+
+    private val initialLanguage = AppLanguage.fromTag(prefs.getString(KEY_LANGUAGE, null))
+    private val initialSpeed = runCatching {
+        SpeechSpeed.valueOf(prefs.getString(KEY_SPEED, SpeechSpeed.NORMAL.name)!!)
+    }.getOrDefault(SpeechSpeed.NORMAL)
+
+    private val _uiState = MutableStateFlow(
+        DrishtiUiState(
+            screen = if (prefs.getBoolean(KEY_ONBOARDING, false)) Screen.MAIN else Screen.ONBOARDING,
+            language = initialLanguage,
+            spokenLanguage = initialLanguage,
+            speed = initialSpeed,
+            autoAlerts = prefs.getBoolean(KEY_AUTO_ALERTS, true),
+            vibration = prefs.getBoolean(KEY_VIBRATION, true),
+            lastMessage = if (prefs.getBoolean(KEY_ONBOARDING, false)) {
+                PhraseBook.ready.forLanguage(initialLanguage)
+            } else {
+                PhraseBook.onboarding.forLanguage(initialLanguage)
+            }
+        )
+    )
+    val uiState: StateFlow<DrishtiUiState> = _uiState.asStateFlow()
+
+    init {
+        speech = SpeechController(application, object : SpeechController.Listener {
+            override fun onTtsReady(
+                available: Boolean,
+                hindiAvailable: Boolean,
+                effectiveLanguage: AppLanguage
+            ) {
+                val state = _uiState.value
+                val fallbackToEnglish = available &&
+                    state.language == AppLanguage.HINDI &&
+                    !hindiAvailable
+                val newLanguage = if (fallbackToEnglish) AppLanguage.ENGLISH else state.language
+                _uiState.update {
+                    it.copy(
+                        ttsAvailable = available,
+                        ttsReady = available,
+                        hindiAvailable = hindiAvailable,
+                        spokenLanguage = if (available) effectiveLanguage else it.spokenLanguage,
+                        language = newLanguage,
+                        lastMessage = when {
+                            fallbackToEnglish -> defaultStatus(it).forLanguage(AppLanguage.ENGLISH)
+                            it.lastMessage.isBlank() -> defaultStatus(it).forLanguage(
+                                if (available) effectiveLanguage else it.spokenLanguage
+                            )
+                            else -> it.lastMessage
+                        }
+                    )
+                }
+                if (fallbackToEnglish) {
+                    prefs.edit().putString(KEY_LANGUAGE, AppLanguage.ENGLISH.tag).apply()
+                }
+            }
+
+            override fun onSpeakingChanged(speaking: Boolean) {
+                _uiState.update { it.copy(isSpeaking = speaking) }
+            }
+
+            override fun onListeningChanged(listening: Boolean) {
+                _uiState.update { it.copy(isListening = listening) }
+            }
+
+            override fun onTranscript(text: String) = handleTranscript(text)
+
+            override fun onVoiceError(errorCode: Int) {
+                val message = if (errorCode == SpeechController.ERROR_RECOGNIZER_UNAVAILABLE) {
+                    PhraseBook.micUnavailable
+                } else {
+                    PhraseBook.micError
+                }
+                speak(message)
+                vibrate(critical = false)
+            }
+        })
+
+        speech.setSpeed(initialSpeed)
+        speech.setDesiredLanguage(initialLanguage)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val engine = ObjectDetectorEngine(getApplication())
+                detector = engine
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(modelReady = true, modelError = null) }
+                    if (_uiState.value.screen == Screen.MAIN) {
+                        speak(PhraseBook.ready)
+                    }
+                }
+            } catch (t: Throwable) {
+                detector = null
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(modelReady = false, modelError = t.message ?: "model load failed")
+                    }
+                    if (_uiState.value.screen == Screen.MAIN) {
+                        speak(PhraseBook.modelError)
+                    }
+                }
+            }
+        }
+
+        if (_uiState.value.screen == Screen.ONBOARDING) {
+            speak(PhraseBook.onboarding)
+        }
+    }
+
+    fun setCameraPermission(granted: Boolean, announceIfDenied: Boolean = false) {
+        val changed = _uiState.value.cameraPermission != granted
+        _uiState.update {
+            it.copy(
+                cameraPermission = granted,
+                cameraError = if (granted) null else it.cameraError
+            )
+        }
+        if (!granted && announceIfDenied) {
+            speak(PhraseBook.cameraPermission)
+        } else if (granted && changed && _uiState.value.modelReady) {
+            speak(PhraseBook.ready)
+        }
+    }
+
+    fun speakCameraPermission() {
+        speak(PhraseBook.cameraPermission)
+    }
+
+    fun speakMicPermission() {
+        speak(PhraseBook.micPermission)
+    }
+
+    fun speakMicPrompt() {
+        speak(PhraseBook.micPrompt)
+    }
+
+    fun onCameraReady() {
+        _uiState.update { it.copy(cameraReady = true, cameraError = null) }
+    }
+
+    fun retryCamera() {
+        _uiState.update { it.copy(cameraReady = false, cameraError = null) }
+    }
+
+    fun onCameraError() {
+        if (_uiState.value.cameraError != null) return
+        tracker.clear()
+        _uiState.update { it.copy(cameraReady = false, cameraError = "Camera bind failed") }
+        speak(PhraseBook.cameraError)
+    }
+
+    private fun onAnalyzerError(t: Throwable) {
+        if (_uiState.value.cameraError != null) return
+        tracker.clear()
+        _uiState.update { it.copy(cameraError = t.message ?: "Frame analysis failed") }
+        speak(PhraseBook.cameraError)
+    }
+
+    private fun onFrame(result: FrameResult) {
+        val state = _uiState.value
+        if (state.screen != Screen.MAIN) return
+
+        val now = SystemClock.elapsedRealtime()
+        val snapshot = tracker.ingest(result.detections, now)
+        if (now - lastLatencyUpdateAt >= 2_000L) {
+            lastLatencyUpdateAt = now
+            _uiState.update { it.copy(lastLatencyMs = result.latencyMs) }
+        }
+
+        val alert = snapshot.alert ?: return
+        if (!state.autoAlerts) return
+        if (state.isListening) {
+            if (alert.distance != DistanceBand.VERY_CLOSE) return
+            // Do not let the microphone hear our own urgent warning.
+            speech.stopListening()
+        }
+
+        speak(PhraseBook.alert(alert))
+        vibrate(critical = alert.distance == DistanceBand.VERY_CLOSE)
+    }
+
+    fun describeAroundMe() {
+        val state = _uiState.value
+        when {
+            !state.cameraPermission -> {
+                speak(PhraseBook.cameraPermission)
+                return
+            }
+            state.cameraError != null -> {
+                speak(PhraseBook.cameraError)
+                return
+            }
+            !state.modelReady -> {
+                speak(if (state.modelError != null) PhraseBook.modelError else PhraseBook.modelLoading)
+                return
+            }
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val objects = tracker.current(now)
+        val text = PhraseBook.describe(objects)
+        tracker.markDescribed(objects, now)
+        speak(text)
+    }
+
+    fun startVoiceCommand() {
+        val state = _uiState.value
+        if (!state.cameraPermission) {
+            speak(PhraseBook.cameraPermission)
+            return
+        }
+        if (state.isListening) {
+            speech.stopListening()
+            return
+        }
+        speech.startListening(state.language)
+    }
+
+    private fun handleTranscript(text: String) {
+        if (PhraseBook.isDescribeCommand(text)) {
+            describeAroundMe()
+        } else {
+            speak(PhraseBook.notUnderstood)
+        }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        val state = _uiState.value
+        if (language == state.language) return
+        if (language == AppLanguage.HINDI && !state.hindiAvailable) {
+            speak(PhraseBook.hindiVoiceMissing)
+            return
+        }
+        prefs.edit().putString(KEY_LANGUAGE, language.tag).apply()
+        _uiState.update {
+            it.copy(
+                language = language,
+                spokenLanguage = language,
+                lastMessage = PhraseBook.languageConfirmation(language).forLanguage(language)
+            )
+        }
+        speech.setDesiredLanguage(language)
+        speech.speak(PhraseBook.languageConfirmation(language), language, flush = true)
+    }
+
+    fun toggleLanguage() {
+        setLanguage(_uiState.value.language.next())
+    }
+
+    fun setSpeed(speed: SpeechSpeed) {
+        if (speed == _uiState.value.speed) return
+        prefs.edit().putString(KEY_SPEED, speed.name).apply()
+        _uiState.update { it.copy(speed = speed) }
+        speech.setSpeed(speed)
+        val text = SpokenText(
+            PhraseBook.speedConfirmation(speed, AppLanguage.HINDI),
+            PhraseBook.speedConfirmation(speed, AppLanguage.ENGLISH)
+        )
+        speech.speak(text, _uiState.value.language, flush = true)
+        _uiState.update { it.copy(lastMessage = text.forLanguage(it.spokenLanguage)) }
+    }
+
+    fun cycleSpeed() {
+        setSpeed(_uiState.value.speed.next())
+    }
+
+    fun setAutoAlerts(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_ALERTS, enabled).apply()
+        _uiState.update { it.copy(autoAlerts = enabled) }
+    }
+
+    fun setVibration(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VIBRATION, enabled).apply()
+        _uiState.update { it.copy(vibration = enabled) }
+    }
+
+    fun completeOnboarding() {
+        prefs.edit().putBoolean(KEY_ONBOARDING, true).apply()
+        _uiState.update {
+            it.copy(
+                screen = Screen.MAIN,
+                lastMessage = if (it.modelReady) {
+                    PhraseBook.ready.forLanguage(it.spokenLanguage)
+                } else {
+                    PhraseBook.modelLoading.forLanguage(it.spokenLanguage)
+                }
+            )
+        }
+        if (_uiState.value.modelReady) {
+            speak(PhraseBook.ready)
+        } else {
+            speak(PhraseBook.modelLoading)
+        }
+    }
+
+    fun openSettings() {
+        tracker.clear()
+        _uiState.update { it.copy(screen = Screen.SETTINGS, cameraReady = false) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(screen = Screen.MAIN) }
+    }
+
+    fun replayOnboarding() {
+        tracker.clear()
+        _uiState.update {
+            it.copy(
+                screen = Screen.ONBOARDING,
+                lastMessage = PhraseBook.onboarding.forLanguage(it.spokenLanguage)
+            )
+        }
+        speak(PhraseBook.onboarding)
+    }
+
+    fun speakOnboarding() {
+        speak(PhraseBook.onboarding)
+    }
+
+    private fun speak(text: SpokenText, flush: Boolean = true) {
+        _uiState.update { it.copy(lastMessage = text.forLanguage(it.spokenLanguage)) }
+        speech.speak(text, _uiState.value.language, flush)
+    }
+
+    private fun defaultStatus(state: DrishtiUiState): SpokenText = when {
+        state.screen == Screen.ONBOARDING -> PhraseBook.onboarding
+        !state.modelReady -> PhraseBook.modelLoading
+        else -> PhraseBook.ready
+    }
+
+    private fun vibrate(critical: Boolean) {
+        if (!_uiState.value.vibration) return
+        try {
+            val vibrator = getApplication<Application>().getSystemService(Vibrator::class.java)
+                ?: return
+            if (!vibrator.hasVibrator()) return
+            val pattern = if (critical) {
+                longArrayOf(0L, 90L, 60L, 120L)
+            } else {
+                longArrayOf(0L, 55L)
+            }
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            detector?.close()
+        } catch (_: Throwable) {
+        }
+        detector = null
+        tracker.clear()
+        speech.shutdown()
+    }
+}

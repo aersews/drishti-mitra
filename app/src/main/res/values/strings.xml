@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Drishti Mitra</string>
+    <string name="app_name_hi">दृष्टि मित्र</string>
+    <string name="cd_camera_preview">Camera preview</string>
+    <string name="cd_describe">Describe what is around me</string>
+    <string name="cd_voice">Ask by voice</string>
+    <string name="cd_settings">Settings</string>
+</resources>

@@ -1,0 +1,211 @@
+package org.drishtimitra.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import org.drishtimitra.app.ui.DrishtiViewModel
+import org.drishtimitra.app.ui.MainScreen
+import org.drishtimitra.app.ui.OnboardingScreen
+import org.drishtimitra.app.ui.PermissionScreen
+import org.drishtimitra.app.ui.Screen
+import org.drishtimitra.app.ui.SettingsScreen
+import org.drishtimitra.app.ui.theme.DrishtiTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        setContent {
+            DrishtiTheme {
+                DrishtiApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun DrishtiApp(viewModel: DrishtiViewModel = viewModel()) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasCamera by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasMic by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var requestedCamera by remember { mutableStateOf(false) }
+    var pendingVoice by remember { mutableStateOf(false) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCamera = granted ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        viewModel.setCameraPermission(hasCamera, announceIfDenied = !hasCamera)
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMic = granted ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasMic && pendingVoice) {
+            viewModel.startVoiceCommand()
+        } else if (!hasMic) {
+            viewModel.speakMicPermission()
+        }
+        pendingVoice = false
+    }
+
+    fun requestCamera() {
+        requestedCamera = true
+        cameraLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                hasCamera = camera
+                hasMic = mic
+                viewModel.setCameraPermission(camera)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.setCameraPermission(hasCamera)
+    }
+
+    LaunchedEffect(state.screen) {
+        if (state.screen == Screen.MAIN && !hasCamera && !requestedCamera) {
+            requestCamera()
+        }
+    }
+
+    when (state.screen) {
+        Screen.ONBOARDING -> OnboardingScreen(
+            language = state.spokenLanguage,
+            onListenAgain = viewModel::speakOnboarding,
+            onStart = {
+                viewModel.completeOnboarding()
+                if (!hasCamera) requestCamera()
+            },
+            onToggleLanguage = viewModel::toggleLanguage
+        )
+
+        Screen.MAIN -> {
+            if (!hasCamera) {
+                PermissionScreen(
+                    language = state.spokenLanguage,
+                    onRequest = { requestCamera() },
+                    onOpenSettings = { openAppSettings(context, context.packageName) },
+                    onListen = viewModel::speakCameraPermission
+                )
+            } else {
+                MainScreen(
+                    state = state,
+                    analyzer = viewModel.cameraAnalyzer,
+                    onDescribe = viewModel::describeAroundMe,
+                    onVoice = {
+                        if (hasMic) {
+                            viewModel.startVoiceCommand()
+                        } else {
+                            pendingVoice = true
+                            viewModel.speakMicPrompt()
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onSettings = viewModel::openSettings,
+                    onCameraReady = viewModel::onCameraReady,
+                    onCameraError = viewModel::onCameraError,
+                    onRetryCamera = viewModel::retryCamera
+                )
+            }
+        }
+
+        Screen.SETTINGS -> SettingsScreen(
+            state = state,
+            onBack = viewModel::closeSettings,
+            onSetLanguage = viewModel::setLanguage,
+            onSetSpeed = viewModel::setSpeed,
+            onAutoAlerts = viewModel::setAutoAlerts,
+            onVibration = viewModel::setVibration,
+            onReplayTutorial = viewModel::replayOnboarding,
+            onOpenPhoneSettings = { openAppSettings(context, context.packageName) },
+            onOpenSpeechSettings = { openSpeechSettings(context) }
+        )
+    }
+}
+
+private fun openAppSettings(context: android.content.Context, packageName: String) {
+    try {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    } catch (_: Throwable) {
+    }
+}
+
+private fun openSpeechSettings(context: android.content.Context) {
+    val candidates = listOf(
+        Intent("com.android.settings.TTS_SETTINGS"),
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    )
+    for (intent in candidates) {
+        try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (_: Throwable) {
+        }
+    }
+}
+

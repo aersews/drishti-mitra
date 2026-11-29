@@ -1,0 +1,104 @@
+plugins {
+  alias(libs.plugins.android.application)
+  alias(libs.plugins.kotlin.compose)
+}
+
+android {
+  namespace = "org.drishtimitra.app"
+  compileSdk { version = release(36) }
+
+  defaultConfig {
+    applicationId = "org.drishtimitra.app"
+    minSdk = 26
+    targetSdk = 36
+    versionCode = 2
+    versionName = "2.0.0"
+
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    vectorDrawables { useSupportLibrary = true }
+  }
+
+  buildTypes {
+    release {
+      isMinifyEnabled = false
+      isShrinkResources = false
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro"
+      )
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+
+  buildFeatures {
+    compose = true
+    buildConfig = true
+  }
+
+  androidResources {
+    // The TFLite runtime needs to open the model with AssetManager.openFd().
+    noCompress += "tflite"
+  }
+
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+    }
+  }
+
+  packaging {
+    resources {
+      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+  }
+}
+
+// Robolectric writes its download lock and Android runtime jars under user.home.
+// Keep that inside the build directory so CI and sandboxed builds are reproducible.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+  systemProperty(
+    "user.home",
+    layout.buildDirectory.dir("test-home").get().asFile.absolutePath
+  )
+}
+
+dependencies {
+  implementation(platform(libs.androidx.compose.bom))
+  implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.lifecycle.runtime.ktx)
+  implementation(libs.androidx.lifecycle.runtime.compose)
+  implementation(libs.androidx.lifecycle.viewmodel.compose)
+
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+
+  implementation(libs.androidx.compose.ui)
+  implementation(libs.androidx.compose.ui.graphics)
+  implementation(libs.androidx.compose.ui.tooling.preview)
+  implementation(libs.androidx.compose.material3)
+  implementation(libs.androidx.compose.material.icons.extended)
+
+  implementation(libs.kotlinx.coroutines.android)
+
+  // On-device object detection. The model is bundled in app/src/main/assets.
+  implementation("com.google.mediapipe:tasks-vision:0.10.35")
+
+  testImplementation(platform(libs.androidx.compose.bom))
+  testImplementation(libs.junit)
+  testImplementation(libs.androidx.junit)
+  testImplementation(libs.androidx.test.core)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.compose.ui.test.junit4)
+  testImplementation(libs.kotlinx.coroutines.test)
+
+  debugImplementation(libs.androidx.compose.ui.tooling)
+  debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
