@@ -69,7 +69,8 @@ fun SettingsScreen(
     onSelectSceneModelFile: () -> Unit = {},
     onSetKnownPeopleEnabled: (Boolean) -> Unit = {},
     onSetKnownPeopleThumbnails: (Boolean) -> Unit = {},
-    onOpenCaregiverMode: () -> Unit = {}
+    onOpenCaregiverMode: () -> Unit = {},
+    onOpenVoiceDebug: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -442,6 +443,19 @@ fun SettingsScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
                 ) {
                     Text(PhraseBook.speechSettings.forLanguage(language))
+                }
+
+                OutlinedButton(
+                    onClick = onOpenVoiceDebug,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_voice_debug"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(2.dp, Info),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
+                ) {
+                    Text(PhraseBook.voiceDebugButton.forLanguage(language))
                 }
 
                 OutlinedButton(

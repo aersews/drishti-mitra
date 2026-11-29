@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,9 @@ import org.drishtimitra.app.domain.PhraseBook
 import org.drishtimitra.app.domain.RegisteredPerson
 import org.drishtimitra.app.domain.SpeechSpeed
 import org.drishtimitra.app.domain.SpokenText
+import org.drishtimitra.app.domain.VoiceCommand
+import org.drishtimitra.app.domain.VoiceCommandMatcher
+import org.drishtimitra.app.domain.VoiceRecognizerState
 import org.drishtimitra.app.speech.SpeechController
 import org.drishtimitra.app.vision.CameraAnalyzer
 import org.drishtimitra.app.vision.Detector
@@ -64,7 +68,13 @@ enum class Screen {
     MAIN,
     SETTINGS,
     CAREGIVER,
+    VOICE_DEBUG,
     DEBUG_EVAL
+}
+
+enum class VisionModelMode(val label: String) {
+    FAST_DETECTOR("EfficientDet-Lite2 (Fast Detector)"),
+    SCENE_VLM("Gemma 4 E2B (Detailed Scene VLM)")
 }
 
 data class DrishtiUiState(
@@ -101,6 +111,14 @@ data class DrishtiUiState(
     val caregiverLockoutSeconds: Long = 0L,
     val caregiverPinError: String = "",
     val hasPendingFaceRegistration: Boolean = false,
+    val hasMicPermission: Boolean = false,
+    val voiceRecognizerState: VoiceRecognizerState = VoiceRecognizerState.IDLE,
+    val lastRecognizedText: String = "",
+    val lastMatchedCommand: String = "",
+    val lastVoiceErrorText: String = "",
+    val speechRecognitionAvailable: Boolean = true,
+    val onDeviceRecognitionAvailable: Boolean = false,
+    val activeVisionModelLabel: String = VisionModelMode.FAST_DETECTOR.label,
     val lastMessage: String = "",
     val lastLatencyMs: Long = 0L,
     val debugEvalFolderPath: String = "",
@@ -179,6 +197,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     @Volatile
     private var pendingVoiceDelete: PendingVoiceDelete? = null
+
+    @Volatile
+    private var visionModelMode: VisionModelMode = VisionModelMode.FAST_DETECTOR
+
+    @Volatile
+    private var lastRepeatableSpokenText: SpokenText = PhraseBook.ready
 
     @Volatile
     private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(application, sceneModelStore)
@@ -295,15 +319,40 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(isListening = listening) }
             }
 
+            override fun onRecognizerStateChanged(
+                state: VoiceRecognizerState,
+                recognitionAvailable: Boolean,
+                onDeviceAvailable: Boolean
+            ) {
+                _uiState.update {
+                    it.copy(
+                        voiceRecognizerState = state,
+                        speechRecognitionAvailable = recognitionAvailable,
+                        onDeviceRecognitionAvailable = onDeviceAvailable,
+                        lastVoiceErrorText = if (
+                            state == VoiceRecognizerState.READY_FOR_SPEECH ||
+                            state == VoiceRecognizerState.LISTENING ||
+                            state == VoiceRecognizerState.COMPLETED
+                        ) {
+                            ""
+                        } else {
+                            it.lastVoiceErrorText
+                        }
+                    )
+                }
+            }
+
             override fun onTranscript(text: String) = handleTranscript(text)
 
-            override fun onVoiceError(errorCode: Int) {
-                val message = if (errorCode == SpeechController.ERROR_RECOGNIZER_UNAVAILABLE) {
-                    PhraseBook.micUnavailable
-                } else {
-                    PhraseBook.micError
-                }
-                speak(message)
+            override fun onTranscriptCandidates(candidates: List<String>) {
+                handleTranscriptCandidates(candidates)
+            }
+
+            override fun onVoiceError(errorCode: Int, errorName: String) {
+                Log.w(SpeechController.VOICE_TAG, "ViewModel received voice error: $errorName")
+                _uiState.update { it.copy(lastVoiceErrorText = errorName) }
+                val message = SpeechController.spokenMessageForError(errorCode, _uiState.value.language)
+                speak(message, repeatable = false)
                 vibrate(critical = false)
             }
         })
@@ -367,12 +416,39 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(PhraseBook.cameraPermission)
     }
 
+    fun setMicPermission(granted: Boolean, announceIfDenied: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                hasMicPermission = granted,
+                voiceRecognizerState = if (!granted && announceIfDenied) {
+                    VoiceRecognizerState.PERMISSION_DENIED
+                } else if (granted && it.voiceRecognizerState == VoiceRecognizerState.PERMISSION_DENIED) {
+                    VoiceRecognizerState.IDLE
+                } else {
+                    it.voiceRecognizerState
+                },
+                lastVoiceErrorText = if (!granted && announceIfDenied) {
+                    "RECORD_AUDIO_PERMISSION_DENIED"
+                } else if (granted) {
+                    ""
+                } else {
+                    it.lastVoiceErrorText
+                }
+            )
+        }
+        if (!granted && announceIfDenied) {
+            Log.w(SpeechController.VOICE_TAG, "RECORD_AUDIO permission denied by user")
+            speak(PhraseBook.micPermission, repeatable = false)
+        }
+    }
+
     fun speakMicPermission() {
-        speak(PhraseBook.micPermission)
+        setMicPermission(granted = false, announceIfDenied = true)
     }
 
     fun speakMicPrompt() {
-        speak(PhraseBook.micPrompt)
+        Log.d(SpeechController.VOICE_TAG, "Speaking RECORD_AUDIO runtime permission explanation")
+        speak(PhraseBook.micPrompt, repeatable = false)
     }
 
     fun onCameraReady() {
@@ -761,14 +837,16 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun startVoiceCommand() {
         val state = _uiState.value
-        if (!state.cameraPermission) {
+        if (state.screen == Screen.MAIN && !state.cameraPermission) {
             speak(PhraseBook.cameraPermission)
             return
         }
         if (state.isListening) {
+            Log.d(SpeechController.VOICE_TAG, "Push-to-talk pressed while listening -> stopping listening")
             speech.stopListening()
             return
         }
+        Log.d(SpeechController.VOICE_TAG, "Push-to-talk triggered (lang=${state.language.tag})")
         speech.startListening(state.language)
     }
 
@@ -1035,26 +1113,52 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun handleTranscript(text: String) {
-        val now = SystemClock.elapsedRealtime()
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        handleTranscriptCandidates(listOf(trimmed))
+    }
+
+    internal fun handleTranscriptCandidates(candidates: List<String>) {
+        val now = SystemClock.elapsedRealtime()
+        val cleaned = candidates.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+
+        val primaryText = cleaned.first()
+        val matchedCommand = VoiceCommandMatcher.matchBest(cleaned)
+        Log.d(
+            SpeechController.VOICE_TAG,
+            "Recognized='$primaryText' (candidates=$cleaned) -> command=${matchedCommand.debugLabel}"
+        )
+        _uiState.update {
+            it.copy(
+                lastRecognizedText = primaryText,
+                lastMatchedCommand = matchedCommand.debugLabel,
+                lastVoiceErrorText = ""
+            )
+        }
+
+        // 0. Always honor STOP immediately across all modes.
+        if (matchedCommand is VoiceCommand.Stop) {
+            stopAllSpeechAndActions()
+            return
+        }
 
         // 1. Always honor global privacy/control commands first (interrupting any active registration
         // and immediately zeroing temporary embeddings).
-        if (PhraseBook.isTurnOffFaceRecognitionCommand(trimmed)) {
+        if (matchedCommand is VoiceCommand.TurnOffFaceRecognition) {
             setKnownPeopleEnabled(false, announce = true)
             return
         }
 
-        if (PhraseBook.isDeleteEveryoneCommand(trimmed)) {
+        if (matchedCommand is VoiceCommand.DeleteEveryone) {
             registrationStateMachine.cancelAndDiscard()
             pendingVoiceDelete = PendingVoiceDelete.DeleteEveryone
             speak(PhraseBook.faceDeleteEveryoneConfirmPrompt)
             return
         }
 
-        val forgetTarget = PhraseBook.parseForgetPersonCommand(trimmed)
-        if (forgetTarget != null) {
+        if (matchedCommand is VoiceCommand.ForgetPerson) {
+            val forgetTarget = matchedCommand.targetName
             registrationStateMachine.cancelAndDiscard()
             val exists = encryptedFaceStore.listPeople().any { person ->
                 val pLower = person.name.lowercase()
@@ -1075,7 +1179,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         val pendingDelete = pendingVoiceDelete
         if (pendingDelete != null) {
             pendingVoiceDelete = null
-            if (PhraseBook.isYesResponse(trimmed)) {
+            if (matchedCommand is VoiceCommand.Yes || PhraseBook.isYesResponse(primaryText)) {
                 when (pendingDelete) {
                     is PendingVoiceDelete.ForgetPerson -> {
                         val deletedName = encryptedFaceStore.deletePersonByName(pendingDelete.targetName)
@@ -1095,40 +1199,139 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 return
-            } else if (PhraseBook.isNoResponse(trimmed) || PhraseBook.isCancelCommand(trimmed)) {
+            } else if (
+                matchedCommand is VoiceCommand.No ||
+                PhraseBook.isNoResponse(primaryText) ||
+                PhraseBook.isCancelCommand(primaryText)
+            ) {
                 speak(PhraseBook.faceDeleteCancelledConfirmation)
                 return
             }
         }
 
-        // 3. If user issues a standard "read text" or "describe around me" command while a registration
-        // flow is active, interrupt and discard temporary face embeddings immediately.
-        if (PhraseBook.isReadTextCommand(trimmed)) {
-            if (registrationStateMachine.isActive) {
-                registrationStateMachine.cancelAndDiscard()
-                _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+        // 3. Handle core voice commands: repeat, switch model, read text, describe scene.
+        when (matchedCommand) {
+            is VoiceCommand.Repeat -> {
+                repeatLastSpoken()
+                return
             }
-            readText()
-            return
-        }
-
-        if (PhraseBook.isDescribeCommand(trimmed)) {
-            if (registrationStateMachine.isActive) {
-                registrationStateMachine.cancelAndDiscard()
-                _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+            is VoiceCommand.SwitchModel -> {
+                if (registrationStateMachine.isActive) {
+                    registrationStateMachine.cancelAndDiscard()
+                    _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+                }
+                switchVisionModel()
+                return
             }
-            describeAroundMe()
-            return
+            is VoiceCommand.ReadText -> {
+                if (registrationStateMachine.isActive) {
+                    registrationStateMachine.cancelAndDiscard()
+                    _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+                }
+                readText()
+                return
+            }
+            is VoiceCommand.DescribeScene -> {
+                if (registrationStateMachine.isActive) {
+                    registrationStateMachine.cancelAndDiscard()
+                    _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+                }
+                if (visionModelMode == VisionModelMode.SCENE_VLM && sceneExplainer.isModelInstalled) {
+                    explainScene()
+                } else {
+                    describeAroundMe()
+                }
+                return
+            }
+            else -> Unit
         }
 
         // 4. If the registration state machine is active, route the voice response to it.
         if (registrationStateMachine.isActive) {
-            val transition = registrationStateMachine.onVoiceTranscript(trimmed, now)
+            val transition = registrationStateMachine.onVoiceTranscript(primaryText, now)
             applyRegistrationTransition(transition)
             return
         }
 
-        speak(PhraseBook.notUnderstood)
+        // 5. Handle standalone Yes / No when no prompt is active.
+        if (matchedCommand is VoiceCommand.Yes) {
+            repeatLastSpoken()
+            return
+        }
+        if (matchedCommand is VoiceCommand.No) {
+            if (_uiState.value.isExplainingScene) {
+                cancelSceneExplanation()
+            } else {
+                speak(PhraseBook.sceneCancelled, repeatable = false)
+            }
+            return
+        }
+
+        speak(PhraseBook.notUnderstood, repeatable = false)
+    }
+
+    fun switchVisionModel() {
+        refreshSceneModelStatus()
+        if (visionModelMode == VisionModelMode.FAST_DETECTOR) {
+            if (!sceneExplainer.isModelInstalled) {
+                Log.i(SpeechController.VOICE_TAG, "switchVisionModel: Scene VLM not installed; keeping Fast Detector")
+                speak(PhraseBook.modelSwitchSceneVlmNotInstalled)
+                return
+            }
+            visionModelMode = VisionModelMode.SCENE_VLM
+            _uiState.update { it.copy(activeVisionModelLabel = VisionModelMode.SCENE_VLM.label) }
+            Log.i(SpeechController.VOICE_TAG, "Switched vision model mode to SCENE_VLM")
+            speak(PhraseBook.modelSwitchedToSceneVlm)
+        } else {
+            visionModelMode = VisionModelMode.FAST_DETECTOR
+            _uiState.update { it.copy(activeVisionModelLabel = VisionModelMode.FAST_DETECTOR.label) }
+            Log.i(SpeechController.VOICE_TAG, "Switched vision model mode to FAST_DETECTOR")
+            speak(PhraseBook.modelSwitchedToFastDetector)
+        }
+    }
+
+    fun repeatLastSpoken() {
+        Log.d(SpeechController.VOICE_TAG, "Repeating last spoken message")
+        speak(lastRepeatableSpokenText, flush = true, repeatable = false)
+    }
+
+    fun stopAllSpeechAndActions() {
+        Log.d(SpeechController.VOICE_TAG, "Stopping active speech/actions on STOP command")
+        pendingVoiceDelete = null
+        if (registrationStateMachine.isActive) {
+            registrationStateMachine.cancelAndDiscard()
+            _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+        }
+        if (_uiState.value.isExplainingScene || sceneExplainJob?.isActive == true) {
+            sceneExplainer.cancel()
+            sceneExplainJob?.cancel()
+            sceneExplainJob = null
+            cameraAnalyzer.isPaused = false
+            _uiState.update { it.copy(isExplainingScene = false) }
+        }
+        if (_uiState.value.isReadingText || readTextJob?.isActive == true) {
+            readTextJob?.cancel()
+            readTextJob = null
+            _uiState.update { it.copy(isReadingText = false) }
+        }
+        speech.stopSpeaking()
+    }
+
+    fun openVoiceDebug() {
+        tracker.clear()
+        val availability = speech.checkAvailability()
+        _uiState.update {
+            it.copy(
+                screen = Screen.VOICE_DEBUG,
+                cameraReady = false,
+                speechRecognitionAvailable = availability.recognitionAvailable,
+                onDeviceRecognitionAvailable = availability.onDeviceRecognitionAvailable
+            )
+        }
+    }
+
+    fun closeVoiceDebug() {
+        _uiState.update { it.copy(screen = Screen.MAIN) }
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -1350,7 +1553,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(PhraseBook.onboarding)
     }
 
-    private fun speak(text: SpokenText, flush: Boolean = true) {
+    private fun speak(text: SpokenText, flush: Boolean = true, repeatable: Boolean = true) {
+        if (repeatable) {
+            lastRepeatableSpokenText = text
+        }
         _uiState.update { it.copy(lastMessage = text.forLanguage(it.spokenLanguage)) }
         speech.speak(text, _uiState.value.language, flush)
     }

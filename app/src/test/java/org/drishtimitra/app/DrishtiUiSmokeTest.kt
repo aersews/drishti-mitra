@@ -171,4 +171,35 @@ class DrishtiUiSmokeTest {
         compose.onNodeWithTag("debug_eval_latency_summary").assertIsDisplayed()
         compose.onNodeWithTag("debug_eval_class_chair").assertIsDisplayed()
     }
+
+    @Test
+    fun voiceDebugScreenDisplaysLastRecognizedTextLanguageAndRecognizerState() {
+        var pttClicked = false
+        val state = DrishtiUiState(
+            screen = Screen.VOICE_DEBUG,
+            language = AppLanguage.HINDI,
+            spokenLanguage = AppLanguage.HINDI,
+            voiceRecognizerState = org.drishtimitra.app.domain.VoiceRecognizerState.COMPLETED,
+            lastRecognizedText = "आस-पास क्या है",
+            lastMatchedCommand = "DESCRIBE_SCENE",
+            speechRecognitionAvailable = true,
+            onDeviceRecognitionAvailable = true
+        )
+        compose.setContent {
+            DrishtiTheme {
+                org.drishtimitra.app.ui.VoiceDebugScreen(
+                    state = state,
+                    onPushToTalk = { pttClicked = true },
+                    onBack = {}
+                )
+            }
+        }
+        compose.onNodeWithTag("voice_debug_screen").assertIsDisplayed()
+        compose.onNodeWithTag("voice_debug_recognizer_state").assertIsDisplayed()
+        compose.onNodeWithTag("voice_debug_language").assertIsDisplayed()
+        compose.onNodeWithTag("voice_debug_last_recognized_text").assertIsDisplayed()
+        compose.onNodeWithTag("voice_debug_last_matched_command").assertIsDisplayed()
+        compose.onNodeWithTag("voice_debug_ptt_button").performClick()
+        assertTrue(pttClicked)
+    }
 }

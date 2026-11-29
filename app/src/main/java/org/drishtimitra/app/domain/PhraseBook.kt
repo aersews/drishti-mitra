@@ -93,6 +93,67 @@ object PhraseBook {
         en = "I did not hear that. Use the big yellow button."
     )
 
+    val voiceErrNoMatch = SpokenText(
+        hi = "आवाज़ समझ नहीं आई। बोलें बटन या वॉल्यूम-अप दबाकर फिर बोलें।",
+        en = "No matching command heard. Press Voice or Volume Up to try again."
+    )
+
+    val voiceErrTimeout = SpokenText(
+        hi = "कोई आवाज़ नहीं सुनाई दी। जब तैयार हों तब बोलें दबाएँ।",
+        en = "No speech heard. Press Voice when ready."
+    )
+
+    val voiceErrBusy = SpokenText(
+        hi = "आवाज़ सेवा व्यस्त थी और रीसेट कर दी गई है। फिर कोशिश करें।",
+        en = "Voice service was busy and has been reset. Please try again."
+    )
+
+    val voiceErrNetworkOrOfflinePack = SpokenText(
+        hi = "ऑफ़लाइन आवाज़ पैक उपलब्ध नहीं है। फ़ोन सेटिंग्स में हिन्दी या अंग्रेज़ी ऑफ़लाइन आवाज़ डाउनलोड करें।",
+        en = "Offline voice pack is missing. Download offline Hindi or English speech in phone Settings."
+    )
+
+    val voiceErrAudio = SpokenText(
+        hi = "माइक्रोफ़ोन ऑडियो त्रुटि हुई। फिर कोशिश करें।",
+        en = "Microphone audio error. Please try again."
+    )
+
+    val voiceErrService = SpokenText(
+        hi = "आवाज़ पहचान सेवा रीसेट की गई है। फिर कोशिश करें।",
+        en = "Voice recognition service was reset. Please try again."
+    )
+
+    fun micLanguagePackMissing(language: AppLanguage): SpokenText =
+        if (language == AppLanguage.HINDI) {
+            SpokenText(
+                hi = "फ़ोन में हिन्दी आवाज़ पहचान पैक इंस्टॉल नहीं है। आवाज़ सेटिंग्स में हिन्दी ऑफ़लाइन पैक डाउनलोड करें।",
+                en = "Hindi voice recognition pack is not installed on this phone. Download the offline Hindi pack in Speech settings."
+            )
+        } else {
+            SpokenText(
+                hi = "फ़ोन में अंग्रेज़ी आवाज़ पहचान पैक इंस्टॉल नहीं है। आवाज़ सेटिंग्स में ऑफ़लाइन पैक डाउनलोड करें।",
+                en = "English voice recognition pack is not installed on this phone. Download the offline English pack in Speech settings."
+            )
+        }
+
+    val modelSwitchedToFastDetector = SpokenText(
+        hi = "मॉडल बदला गया: तेज़ ऑब्जेक्ट डिटेक्टर (EfficientDet-Lite2) चालू है।",
+        en = "Model switched: Fast object detector (EfficientDet-Lite2) is active."
+    )
+
+    val modelSwitchedToSceneVlm = SpokenText(
+        hi = "मॉडल बदला गया: विस्तृत दृश्य मॉडल (Gemma 4 E2B) चालू है।",
+        en = "Model switched: Detailed scene model (Gemma 4 E2B) is active."
+    )
+
+    val modelSwitchSceneVlmNotInstalled = SpokenText(
+        hi = "तेज़ ऑब्जेक्ट डिटेक्टर चालू है। विस्तृत दृश्य मॉडल (Gemma 4 E2B) अभी इंस्टॉल नहीं है; सेटिंग्स में इंस्टॉल करें।",
+        en = "Fast object detector is active. The detailed scene model (Gemma 4 E2B) is not installed yet; install it in Settings."
+    )
+
+    val voiceDebugButton = SpokenText("आवाज़ डिबग (Voice Debug)", "Voice debug")
+    val voiceDebugTitle = SpokenText("आवाज़ पहचान डिबग", "Voice recognition debug")
+
     val notUnderstood = SpokenText(
         hi = "समझ नहीं आया। बड़ा पीला बटन दबाएँ।",
         en = "I did not understand. Use the big yellow button."
@@ -581,50 +642,26 @@ object PhraseBook {
             "Speech speed is ${speed.labelEn.lowercase(Locale.ROOT)}."
         }
 
-    fun isDescribeCommand(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "around me", "around", "describe", "what is ahead", "what's ahead",
-            "aas-paas", "aas paas", "aaspas", "mere aas", "samne kya",
-            "आस-पास", "आस पास", "मेरे आस", "सामने क्या", "बताओ", "बताएं", "बताइए"
-        )
-        return triggers.any { text.contains(it) }
-    }
+    fun isDescribeCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.DescribeScene
 
-    fun isReadTextCommand(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "read", "read text", "read this", "what does it say", "what is written",
-            "padho", "padhen", "padhiye", "padh kar", "padh ke", "kya likha", "likha hai",
-            "पढ़ो", "पढ़ें", "पढ़िए", "पढ़कर", "पढ़ के", "क्या लिखा", "लिखा है", "लिखावट"
-        )
-        return triggers.any { text.contains(it) }
-    }
+    fun isReadTextCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.ReadText
 
-    fun isTurnOffFaceRecognitionCommand(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "turn off face recognition", "disable face recognition", "stop face recognition",
-            "turn off known people", "disable known people",
-            "chehra pehchan band", "chehra pahchan band",
-            "चेहरा पहचान बंद", "चेहरे की पहचान बंद", "परिचित लोग बंद"
-        )
-        return triggers.any { text.contains(it) }
-    }
+    fun isSwitchModelCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.SwitchModel
 
-    fun isDeleteEveryoneCommand(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "delete everyone", "forget everyone", "remove everyone", "clear all faces",
-            "delete all faces", "sabko hatao", "sab ko hatao", "sabko bhool jao",
-            "सबको हटाओ", "सब को हटाओ", "सबको हटा दो", "सभी को हटाओ", "सबको भूल जाओ"
-        )
-        return triggers.any { text.contains(it) }
-    }
+    fun isRepeatCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.Repeat
+
+    fun isStopCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.Stop
+
+    fun isTurnOffFaceRecognitionCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.TurnOffFaceRecognition
+
+    fun isDeleteEveryoneCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.DeleteEveryone
 
     /**
      * Parses `"<name> को भूल जाओ"` / `"<name> को हटाओ"` / `"forget <name>"` / `"delete <name>"`
@@ -635,7 +672,14 @@ object PhraseBook {
             .replace(Regex("[.,!?।\"'`]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (cleaned.isEmpty() || isDeleteEveryoneCommand(cleaned)) return null
+        if (cleaned.isEmpty()) return null
+        val lowerCleaned = cleaned.lowercase(Locale.ROOT)
+        val deleteAllTriggers = listOf(
+            "delete everyone", "forget everyone", "remove everyone", "clear all faces",
+            "delete all faces", "sabko hatao", "sab ko hatao", "sabko bhool jao",
+            "सबको हटाओ", "सब को हटाओ", "सबको हटा दो", "सभी को हटाओ", "सबको भूल जाओ"
+        )
+        if (deleteAllTriggers.any { lowerCleaned.contains(it) }) return null
 
         val patterns = listOf(
             Regex("^(.+?)\\s+को\\s+(?:भूल\\s+जाओ|भूल\\s+जाइए|हटाओ|हटा\\s+दो|हटाइए)$", RegexOption.IGNORE_CASE),
@@ -658,52 +702,15 @@ object PhraseBook {
         return null
     }
 
-    fun isYesResponse(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-            .replace(Regex("[.,!?।]+"), "")
-            .trim()
-        if (text.isEmpty()) return false
-        val exactOrPrefix = setOf(
-            "yes", "yeah", "yep", "sure", "ok", "okay", "correct", "right",
-            "haan", "han", "ha", "haan ji", "hanji", "bilkul", "sahi", "theek hai",
-            "हाँ", "हा", "हां", "हाँ जी", "हां जी", "जी हाँ", "जी", "बिल्कुल", "सही", "सही है", "ठीक है"
-        )
-        return text in exactOrPrefix || exactOrPrefix.any { text.startsWith("$it ") }
-    }
+    fun isYesResponse(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.Yes
 
-    fun isNoResponse(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-            .replace(Regex("[.,!?।]+"), "")
-            .trim()
-        if (text.isEmpty() || isDontAskTodayResponse(text)) return false
-        val exactOrPrefix = setOf(
-            "no", "nope", "nah", "not now", "wrong", "incorrect",
-            "nahi", "nahin", "na", "nahi ji", "galat",
-            "नहीं", "नही", "ना", "नहीं जी", "गलत", "अभी नहीं"
-        )
-        return text in exactOrPrefix || exactOrPrefix.any { text.startsWith("$it ") }
-    }
+    fun isNoResponse(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.No
 
-    fun isDontAskTodayResponse(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "don't ask again today", "do not ask again today", "don't ask today",
-            "do not ask today", "stop asking today", "never ask today",
-            "aaj phir mat poocho", "aaj fir mat pucho", "aaj mat pucho",
-            "आज फिर मत पूछो", "आज मत पूछो", "आज फिर मत पूछना", "आज दोबारा मत पूछो"
-        )
-        return triggers.any { text.contains(it) }
-    }
+    fun isDontAskTodayResponse(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.DontAskToday
 
-    fun isCancelCommand(transcript: String): Boolean {
-        val text = transcript.trim().lowercase(Locale.ROOT)
-        if (text.isEmpty()) return false
-        val triggers = listOf(
-            "cancel", "stop", "exit", "abort",
-            "radd karo", "band karo", "ruko",
-            "रद्द करो", "रद्द करें", "रोको", "बंद करो"
-        )
-        return triggers.any { text == it || text.startsWith("$it ") }
-    }
+    fun isCancelCommand(transcript: String): Boolean =
+        VoiceCommandMatcher.match(transcript) is VoiceCommand.Stop
 }

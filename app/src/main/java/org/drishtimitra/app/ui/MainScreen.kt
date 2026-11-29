@@ -134,6 +134,10 @@ fun MainScreen(
                             onCancelSceneExplanation()
                         }
                     },
+                    onDoubleClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onVoice()
+                    },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onExplainScene()
@@ -151,6 +155,12 @@ fun MainScreen(
                         }
                     }
                     customActions = buildList {
+                        add(
+                            CustomAccessibilityAction(label = PhraseBook.voiceButton.forLanguage(language)) {
+                                onVoice()
+                                true
+                            }
+                        )
                         add(
                             CustomAccessibilityAction(label = longPressHint) {
                                 onExplainScene()

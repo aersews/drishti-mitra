@@ -118,11 +118,26 @@ app can honestly measure.
 - **Hindi-first + English fallback:** Hindi (`hi-IN`) is the default. If the
   phone has no Hindi TTS voice, the app automatically switches to English and
   says so in Settings.
-- **Voice command:** tap **Voice** and say “आस-पास क्या है” / “what is around
-  me” for nearby objects, “पढ़ो” / “read text” to read visible text,
-  “`<name>` को भूल जाओ” / “forget `<name>`”, “सबको हटाओ” / “delete everyone”, or
-  “चेहरा पहचान बंद करो” / “turn off face recognition”. A failed recognition does
-  **not** silently trigger a description; the big buttons are always available.
+- **Push-to-talk voice commands:** press the **Volume-Up key**, **double-tap**
+  anywhere on the main screen, or tap **बोलें / Voice** to start listening. TTS is
+  stopped immediately before listening, exclusive transient audio focus
+  (`AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE`) is requested, and TTS never speaks while
+  listening. `VoiceCommandMatcher` supports Hindi (`hi-IN` Devanagari and Romanized)
+  and English (`en-IN`) with edit-distance fuzzy matching for:
+  - **describe scene** (“आस-पास क्या है”, “दृश्य बताओ”, “what is around me”, “describe scene”)
+  - **read text** (“पढ़ो”, “क्या लिखा है”, “read text”)
+  - **switch model** (“मॉडल बदलो”, “switch model”)
+  - **repeat** (“फिर से बोलो”, “दोहराओ”, “repeat”)
+  - **stop** (“रुको”, “बंद करो”, “stop”)
+  - **yes** (“हाँ”, “yes”) and **no** (“नहीं”, “no”)
+  - Known People controls (“`<name>` को भूल जाओ” / “forget `<name>`”, “सबको हटाओ” /
+    “delete everyone”, “चेहरा पहचान बंद करो” / “turn off face recognition”).
+  Every `SpeechRecognizer` error code (`ERROR_NO_MATCH`, `ERROR_SPEECH_TIMEOUT`,
+  `ERROR_RECOGNIZER_BUSY`, `ERROR_NETWORK`, `ERROR_INSUFFICIENT_PERMISSIONS`,
+  language-pack errors, etc.) is handled with a short spoken message and clean
+  state reset (logged under tag `DrishtiVoice`), and **Voice Command Debug**
+  (`VoiceDebugScreen`) in Settings displays the last recognized text, active
+  language, and real-time recognizer state.
 - **Privacy:** the app has no `INTERNET` permission, saves no full camera frames
   or audio, and stores preferences and opt-in encrypted face embeddings locally
   on the device only.
@@ -222,19 +237,21 @@ left / ahead / right. It is relative to the phone, not a compass bearing.
 
 ```
 app/src/main/java/org/drishtimitra/app/
-  MainActivity.kt              permissions, screen routing, keep-screen-on
+  MainActivity.kt              permissions, Volume-Up push-to-talk, screen routing, keep-screen-on
   ui/
     DrishtiViewModel.kt        detector lifecycle, speech, state, haptics
     OnboardingScreen.kt        privacy + safety + how-to + Known People consent
-    MainScreen.kt              camera preview + primary/secondary actions
-    SettingsScreen.kt          language, speed, alerts, Known People, scene model, safety, about
+    MainScreen.kt              camera preview + primary/secondary actions + double-tap push-to-talk
+    SettingsScreen.kt          language, speed, alerts, Known People, scene model, voice debug, safety, about
     CaregiverScreen.kt         PIN-protected Caregiver Mode with FLAG_SECURE
+    VoiceDebugScreen.kt        last recognized text, language, recognizer state & push-to-talk test
     PermissionScreen.kt        camera permission recovery
     DebugEvaluationScreen.kt   debug-only object & face (FAR/FRR) evaluation screen
     CameraPreview.kt           CameraX preview + ImageAnalysis binding
     Common.kt                  shared accessible components
   domain/
     DrishtiModels.kt           vocabulary, spatial bands, spoken-text model
+    VoiceCommandMatcher.kt     Hindi/English voice command matcher with edit-distance fuzzy matching
     KnownPeopleModels.kt       pure Kotlin models for face detection, matching & tracking
     FaceMatchingPolicy.kt      cosine threshold, margin, 3-frame agreement & 60s cooldowns
     FaceRegistrationStateMachine.kt  one-time registration offer, capture, confirm & zeroing
@@ -256,7 +273,7 @@ app/src/main/java/org/drishtimitra/app/
     FaceEvaluator.kt           debug-only FAR/FRR face evaluation harness
     CameraAnalyzer.kt          FrameSource consumer + detector runner
   speech/
-    SpeechController.kt        TTS with sequential multi-language queue, earcon, audio focus, offline-preferred STT
+    SpeechController.kt        TTS queue, earcon, audio focus, push-to-talk STT & DrishtiVoice logging
 ```
 
 ## Build

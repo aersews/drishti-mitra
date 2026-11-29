@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -28,6 +31,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.drishtimitra.app.speech.SpeechController
 import org.drishtimitra.app.ui.CaregiverScreen
 import org.drishtimitra.app.ui.DebugEvaluationScreen
 import org.drishtimitra.app.ui.DrishtiViewModel
@@ -36,9 +40,13 @@ import org.drishtimitra.app.ui.OnboardingScreen
 import org.drishtimitra.app.ui.PermissionScreen
 import org.drishtimitra.app.ui.Screen
 import org.drishtimitra.app.ui.SettingsScreen
+import org.drishtimitra.app.ui.VoiceDebugScreen
 import org.drishtimitra.app.ui.theme.DrishtiTheme
 
 class MainActivity : ComponentActivity() {
+
+    private var volumeUpPushToTalkHandler: (() -> Boolean)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -50,15 +58,35 @@ class MainActivity : ComponentActivity() {
         }
         val launchDebugEval = BuildConfig.DEBUG &&
             intent?.getBooleanExtra("debug_eval", false) == true
+        val launchDebugVoice = intent?.getBooleanExtra("debug_voice", false) == true
         val evalDirExtra = if (BuildConfig.DEBUG) intent?.getStringExtra("eval_dir") else null
         setContent {
             DrishtiTheme {
                 DrishtiApp(
                     launchDebugEval = launchDebugEval,
-                    debugEvalDir = evalDirExtra
+                    launchDebugVoice = launchDebugVoice,
+                    debugEvalDir = evalDirExtra,
+                    registerVolumeUpPushToTalk = { handler ->
+                        volumeUpPushToTalkHandler = handler
+                    }
                 )
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if ((event?.repeatCount ?: 0) == 0) {
+                val handled = volumeUpPushToTalkHandler?.invoke() == true
+                if (handled) {
+                    Log.d(SpeechController.VOICE_TAG, "Hardware VOLUME_UP key pressed -> push-to-talk")
+                    return true
+                }
+            } else if (volumeUpPushToTalkHandler != null) {
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
@@ -66,7 +94,9 @@ class MainActivity : ComponentActivity() {
 fun DrishtiApp(
     viewModel: DrishtiViewModel = viewModel(),
     launchDebugEval: Boolean = false,
-    debugEvalDir: String? = null
+    launchDebugVoice: Boolean = false,
+    debugEvalDir: String? = null,
+    registerVolumeUpPushToTalk: (((() -> Boolean)?) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -102,10 +132,9 @@ fun DrishtiApp(
         hasMic = granted ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        viewModel.setMicPermission(hasMic, announceIfDenied = !hasMic)
         if (hasMic && pendingVoice) {
             viewModel.startVoiceCommand()
-        } else if (!hasMic) {
-            viewModel.speakMicPermission()
         }
         pendingVoice = false
     }
@@ -123,6 +152,39 @@ fun DrishtiApp(
         cameraLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    val triggerPushToTalk: () -> Unit = {
+        val micGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        hasMic = micGranted
+        if (micGranted) {
+            viewModel.setMicPermission(true)
+            viewModel.startVoiceCommand()
+        } else {
+            pendingVoice = true
+            viewModel.speakMicPrompt()
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val currentTriggerPushToTalk by rememberUpdatedState(triggerPushToTalk)
+    val currentScreen by rememberUpdatedState(state.screen)
+
+    DisposableEffect(registerVolumeUpPushToTalk) {
+        registerVolumeUpPushToTalk?.invoke {
+            if (currentScreen == Screen.MAIN || currentScreen == Screen.VOICE_DEBUG) {
+                currentTriggerPushToTalk()
+                true
+            } else {
+                false
+            }
+        }
+        onDispose {
+            registerVolumeUpPushToTalk?.invoke(null)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -133,6 +195,7 @@ fun DrishtiApp(
                 hasCamera = camera
                 hasMic = mic
                 viewModel.setCameraPermission(camera)
+                viewModel.setMicPermission(mic)
                 viewModel.refreshSceneModelStatus()
             }
         }
@@ -142,7 +205,10 @@ fun DrishtiApp(
 
     LaunchedEffect(Unit) {
         viewModel.setCameraPermission(hasCamera)
-        if (launchDebugEval && BuildConfig.DEBUG) {
+        viewModel.setMicPermission(hasMic)
+        if (launchDebugVoice) {
+            viewModel.openVoiceDebug()
+        } else if (launchDebugEval && BuildConfig.DEBUG) {
             viewModel.openDebugEvaluation(debugEvalDir)
         }
     }
@@ -182,15 +248,7 @@ fun DrishtiApp(
                     state = state,
                     analyzer = viewModel.cameraAnalyzer,
                     onDescribe = viewModel::describeAroundMe,
-                    onVoice = {
-                        if (hasMic) {
-                            viewModel.startVoiceCommand()
-                        } else {
-                            pendingVoice = true
-                            viewModel.speakMicPrompt()
-                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
+                    onVoice = triggerPushToTalk,
                     onSettings = viewModel::openSettings,
                     onCameraReady = viewModel::onCameraReady,
                     onCameraError = viewModel::onCameraError,
@@ -226,7 +284,8 @@ fun DrishtiApp(
                 viewModel.setKnownPeopleEnabled(enabled, announce = true)
             },
             onSetKnownPeopleThumbnails = viewModel::setKnownPeopleSaveThumbnails,
-            onOpenCaregiverMode = viewModel::openCaregiverMode
+            onOpenCaregiverMode = viewModel::openCaregiverMode,
+            onOpenVoiceDebug = viewModel::openVoiceDebug
         )
 
         Screen.CAREGIVER -> CaregiverScreen(
@@ -245,6 +304,12 @@ fun DrishtiApp(
             onDeletePerson = viewModel::deletePersonInCaregiverMode,
             onDeleteEveryone = viewModel::deleteEveryoneInCaregiverMode,
             onBack = viewModel::closeCaregiverMode
+        )
+
+        Screen.VOICE_DEBUG -> VoiceDebugScreen(
+            state = state,
+            onPushToTalk = triggerPushToTalk,
+            onBack = viewModel::closeVoiceDebug
         )
 
         Screen.DEBUG_EVAL -> DebugEvaluationScreen(

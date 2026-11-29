@@ -171,7 +171,33 @@ class PhraseBookTest {
             PhraseBook.faceDeletedEveryoneConfirmation.hi,
             PhraseBook.faceDeletedEveryoneConfirmation.en,
             PhraseBook.faceDeleteCancelledConfirmation.hi,
-            PhraseBook.faceDeleteCancelledConfirmation.en
+            PhraseBook.faceDeleteCancelledConfirmation.en,
+            PhraseBook.voiceErrNoMatch.hi,
+            PhraseBook.voiceErrNoMatch.en,
+            PhraseBook.voiceErrTimeout.hi,
+            PhraseBook.voiceErrTimeout.en,
+            PhraseBook.voiceErrBusy.hi,
+            PhraseBook.voiceErrBusy.en,
+            PhraseBook.voiceErrNetworkOrOfflinePack.hi,
+            PhraseBook.voiceErrNetworkOrOfflinePack.en,
+            PhraseBook.voiceErrAudio.hi,
+            PhraseBook.voiceErrAudio.en,
+            PhraseBook.voiceErrService.hi,
+            PhraseBook.voiceErrService.en,
+            PhraseBook.micLanguagePackMissing(org.drishtimitra.app.domain.AppLanguage.HINDI).hi,
+            PhraseBook.micLanguagePackMissing(org.drishtimitra.app.domain.AppLanguage.HINDI).en,
+            PhraseBook.micLanguagePackMissing(org.drishtimitra.app.domain.AppLanguage.ENGLISH).hi,
+            PhraseBook.micLanguagePackMissing(org.drishtimitra.app.domain.AppLanguage.ENGLISH).en,
+            PhraseBook.modelSwitchedToFastDetector.hi,
+            PhraseBook.modelSwitchedToFastDetector.en,
+            PhraseBook.modelSwitchedToSceneVlm.hi,
+            PhraseBook.modelSwitchedToSceneVlm.en,
+            PhraseBook.modelSwitchSceneVlmNotInstalled.hi,
+            PhraseBook.modelSwitchSceneVlmNotInstalled.en,
+            PhraseBook.voiceDebugButton.hi,
+            PhraseBook.voiceDebugButton.en,
+            PhraseBook.voiceDebugTitle.hi,
+            PhraseBook.voiceDebugTitle.en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {
@@ -237,6 +263,8 @@ class PhraseBookTest {
         assertTrue(PhraseBook.isDescribeCommand("आस-पास क्या है"))
         assertTrue(PhraseBook.isDescribeCommand("what is around me"))
         assertTrue(PhraseBook.isDescribeCommand("aas paas kya hai"))
+        assertTrue(PhraseBook.isDescribeCommand("describe scene"))
+        assertTrue(PhraseBook.isDescribeCommand("दृश्य बताओ"))
         assertFalse(PhraseBook.isDescribeCommand("hello"))
 
         assertTrue(PhraseBook.isReadTextCommand("पढ़ो"))
@@ -245,6 +273,22 @@ class PhraseBookTest {
         assertTrue(PhraseBook.isReadTextCommand("read text"))
         assertTrue(PhraseBook.isReadTextCommand("what does it say"))
         assertFalse(PhraseBook.isReadTextCommand("hello"))
+
+        assertTrue(PhraseBook.isSwitchModelCommand("switch model"))
+        assertTrue(PhraseBook.isSwitchModelCommand("change model"))
+        assertTrue(PhraseBook.isSwitchModelCommand("मॉडल बदलो"))
+        assertTrue(PhraseBook.isSwitchModelCommand("model badlo"))
+
+        assertTrue(PhraseBook.isRepeatCommand("repeat"))
+        assertTrue(PhraseBook.isRepeatCommand("say again"))
+        assertTrue(PhraseBook.isRepeatCommand("फिर से बोलो"))
+        assertTrue(PhraseBook.isRepeatCommand("दोहराओ"))
+        assertTrue(PhraseBook.isRepeatCommand("phir se bolo"))
+
+        assertTrue(PhraseBook.isStopCommand("stop"))
+        assertTrue(PhraseBook.isStopCommand("रूको"))
+        assertTrue(PhraseBook.isStopCommand("बंद करो"))
+        assertTrue(PhraseBook.isStopCommand("chup"))
 
         assertTrue(PhraseBook.isTurnOffFaceRecognitionCommand("चेहरा पहचान बंद करो"))
         assertTrue(PhraseBook.isTurnOffFaceRecognitionCommand("turn off face recognition"))
@@ -260,5 +304,74 @@ class PhraseBookTest {
         assertTrue(PhraseBook.isNoResponse("no"))
         assertTrue(PhraseBook.isDontAskTodayResponse("आज फिर मत पूछो"))
         assertTrue(PhraseBook.isDontAskTodayResponse("don't ask again today"))
+    }
+
+    @Test
+    fun `fuzzy voice command matcher handles near-miss transcriptions and n-best lists`() {
+        val matcher = org.drishtimitra.app.domain.VoiceCommandMatcher
+        // Fuzzy variations of the 7 required commands:
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.DescribeScene,
+            matcher.match("describ scene")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.ReadText,
+            matcher.match("reed text")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.SwitchModel,
+            matcher.match("swich model")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.Repeat,
+            matcher.match("repeet")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.Stop,
+            matcher.match("rukho")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.Yes,
+            matcher.match("haanji")
+        )
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.No,
+            matcher.match("naheen")
+        )
+
+        // N-best candidate fallback: first candidate is noise, second is valid command
+        assertEquals(
+            org.drishtimitra.app.domain.VoiceCommand.SwitchModel,
+            matcher.matchBest(listOf("random noise", "मॉडल बदलो"))
+        )
+    }
+
+    @Test
+    fun `every recognizer error code maps to a clear spoken message in hindi and english`() {
+        val errorCodes = listOf(
+            android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+            android.speech.SpeechRecognizer.ERROR_NETWORK,
+            android.speech.SpeechRecognizer.ERROR_AUDIO,
+            android.speech.SpeechRecognizer.ERROR_SERVER,
+            android.speech.SpeechRecognizer.ERROR_CLIENT,
+            android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+            android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+            android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+            12, // ERROR_LANGUAGE_NOT_SUPPORTED
+            13, // ERROR_LANGUAGE_UNAVAILABLE
+            org.drishtimitra.app.speech.SpeechController.ERROR_RECOGNIZER_UNAVAILABLE,
+            org.drishtimitra.app.speech.SpeechController.ERROR_LANGUAGE_PACK_MISSING
+        )
+        for (code in errorCodes) {
+            val hi = org.drishtimitra.app.speech.SpeechController
+                .spokenMessageForError(code, org.drishtimitra.app.domain.AppLanguage.HINDI)
+            val en = org.drishtimitra.app.speech.SpeechController
+                .spokenMessageForError(code, org.drishtimitra.app.domain.AppLanguage.ENGLISH)
+            assertTrue("Blank Hindi message for code $code", hi.hi.isNotBlank())
+            assertTrue("Blank English message for code $code", en.en.isNotBlank())
+            val name = org.drishtimitra.app.speech.SpeechController.errorCodeToName(code)
+            assertFalse("Unknown error code name for $code: $name", name.startsWith("ERROR_UNKNOWN"))
+        }
     }
 }
