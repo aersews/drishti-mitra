@@ -7,17 +7,9 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.Message
-import com.google.ai.edge.litertlm.SamplerConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -33,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 const val SCENE_TAG = "DrishtiScene"
-const val LITERT_LM_ANDROID_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.16.1"
+const val LITERT_LM_ANDROID_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.19.1"
 
 /**
  * Explicit lifecycle stages for on-device scene explanation diagnostics.
@@ -421,34 +413,260 @@ interface LiteRtLmRunner : AutoCloseable {
     fun releaseMemory() = Unit
 }
 
+internal enum class LmBackendKind(val bridgeName: String) {
+    CPU("CPU"),
+    GPU("GPU")
+}
+
+internal data class LmEngineConfigSpec(
+    val modelPath: String,
+    val backend: LmBackendKind,
+    val visionBackend: LmBackendKind,
+    val maxNumTokens: Int,
+    val maxNumImages: Int = 1,
+    val cacheDir: String? = null
+)
+
+internal data class LmSamplerSpec(
+    val topK: Int = 20,
+    val topP: Double = 0.9,
+    val temperature: Double = 0.2
+)
+
+internal interface LmConversationSession : AutoCloseable {
+    suspend fun sendMultimodal(
+        imagePngBytes: ByteArray,
+        prompt: String,
+        onTokenChunk: (String) -> Unit
+    )
+    fun cancelProcess()
+}
+
+internal interface LmEngineSession : AutoCloseable {
+    fun initialize()
+    fun isInitialized(): Boolean
+    fun createConversation(config: LmSamplerSpec): LmConversationSession
+}
+
+internal data class LmEngineCandidate(
+    val description: String,
+    val useCacheDir: Boolean,
+    val clearCacheBefore: Boolean = false,
+    val configBuilder: (modelPath: String, resolvedCacheDir: String?) -> LmEngineConfigSpec
+)
+
+internal interface LmSessionFactory {
+    fun createEngine(config: LmEngineConfigSpec): LmEngineSession
+}
+
+private object OfficialLmSessionFactory : LmSessionFactory {
+    override fun createEngine(config: LmEngineConfigSpec): LmEngineSession {
+        val engine = OfficialLiteRtLmBridge.createEngine(
+            config.modelPath,
+            config.backend.bridgeName,
+            config.visionBackend.bridgeName,
+            config.maxNumTokens,
+            config.maxNumImages,
+            config.cacheDir
+        )
+        return object : LmEngineSession {
+            override fun initialize() = engine.initialize()
+            override fun isInitialized(): Boolean = engine.isInitialized()
+            override fun createConversation(config: LmSamplerSpec): LmConversationSession {
+                val conv = engine.createConversation(config.topK, config.topP, config.temperature)
+                return object : LmConversationSession {
+                    override suspend fun sendMultimodal(
+                        imagePngBytes: ByteArray,
+                        prompt: String,
+                        onTokenChunk: (String) -> Unit
+                    ) {
+                        val events = Channel<Result<String?>>(Channel.UNLIMITED)
+                        conv.sendMultimodalAsync(
+                            imagePngBytes,
+                            prompt,
+                            object : OfficialLiteRtLmBridge.TokenListener {
+                                override fun onChunk(text: String) {
+                                    events.trySend(Result.success(text))
+                                }
+
+                                override fun onDone() {
+                                    events.trySend(Result.success(null))
+                                    events.close()
+                                }
+
+                                override fun onError(error: Throwable) {
+                                    events.trySend(Result.failure(error))
+                                    events.close()
+                                }
+                            }
+                        )
+                        try {
+                            for (event in events) {
+                                currentCoroutineContext().ensureActive()
+                                val chunk = event.getOrThrow() ?: break
+                                if (chunk.isNotEmpty()) {
+                                    onTokenChunk(chunk)
+                                }
+                            }
+                        } catch (cancel: CancellationException) {
+                            runCatching { conv.cancelProcess() }
+                            throw cancel
+                        } finally {
+                            events.close()
+                        }
+                    }
+
+                    override fun cancelProcess() {
+                        conv.cancelProcess()
+                    }
+
+                    override fun close() {
+                        conv.close()
+                    }
+                }
+            }
+
+            override fun close() {
+                engine.close()
+            }
+        }
+    }
+}
+
 /**
  * Production [LiteRtLmRunner] using Google AI Edge's official
- * `com.google.ai.edge.litertlm:litertlm-android:0.16.1` Kotlin API (`Engine`,
+ * `com.google.ai.edge.litertlm:litertlm-android:0.19.1` API (`Engine`,
  * `EngineConfig`, `Conversation`, `Contents.of(Content.ImageBytes, Content.Text)`).
- * (Version 0.16.1+ is required for Gemma 4 E2B's multi-signature vision encoder.)
  *
- * Reliability notes for 8 GB Android phones (e.g. MediaTek Dimensity / ARM Mali-G57 GPUs):
- * - `MAX_NUM_TOKENS = 1024` satisfies LiteRT-LM prefill requirements while cutting
- *   KV-cache native RAM roughly in half compared to `2048`.
- * - Runs `Backend.CPU()` for both decoder and vision encoder by default to prevent
- *   ARM Mali OpenCL `CL_INVALID_COMMAND_QUEUE` / teardown `SIGSEGV` crashes and avoid
- *   GPU buffer contention with CameraX preview/analysis surfaces.
+ * Reliability notes for Android phones (SmolVLM2-500M & Gemma 4 E2B):
+ * - Isolates LiteRT-LM compiled caches per model inside `litertlm_vlm_cache/<model>` so
+ *   switching or retrying models never corrupts caches across bundles.
+ * - Covers **both** `Engine.initialize()` and `Engine.createConversation()` (which
+ *   instantiates `vision_litert_compiled_model_executor`) inside an ordered fallback ladder
+ *   across CPU/GPU vision backends, token capacities, and clean cache states.
  * - Callers can invoke [releaseMemory] immediately after inference to unmap native
  *   weights before resuming continuous camera object detection.
  */
-class OfficialLiteRtLmRunner(
+class OfficialLiteRtLmRunner internal constructor(
     private val cacheDir: File,
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val sessionFactory: LmSessionFactory = OfficialLmSessionFactory
 ) : LiteRtLmRunner {
 
+    constructor(
+        cacheDir: File,
+        context: Context? = null
+    ) : this(cacheDir = cacheDir, context = context, sessionFactory = OfficialLmSessionFactory)
+
     companion object {
-        const val LITERTLM_ARTIFACT_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.16.1"
+        const val LITERTLM_ARTIFACT_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.19.1"
         const val MAX_NUM_TOKENS = 1024
+        private const val CACHE_SUBDIR_NAME = "litertlm_vlm_cache"
+
+        internal fun buildCandidateConfigs(): List<LmEngineCandidate> = listOf(
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=CPU, maxTokens=1024, cache=yes",
+                useCacheDir = true
+            ) { modelPath, dir ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.CPU,
+                    maxNumTokens = 1024,
+                    maxNumImages = 1,
+                    cacheDir = dir
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=CPU, maxTokens=1024, cache=no",
+                useCacheDir = false,
+                clearCacheBefore = true
+            ) { modelPath, _ ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.CPU,
+                    maxNumTokens = 1024,
+                    maxNumImages = 1,
+                    cacheDir = null
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=GPU, maxTokens=1024, cache=yes",
+                useCacheDir = true,
+                clearCacheBefore = true
+            ) { modelPath, dir ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.GPU,
+                    maxNumTokens = 1024,
+                    maxNumImages = 1,
+                    cacheDir = dir
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=GPU, maxTokens=1024, cache=no",
+                useCacheDir = false,
+                clearCacheBefore = true
+            ) { modelPath, _ ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.GPU,
+                    maxNumTokens = 1024,
+                    maxNumImages = 1,
+                    cacheDir = null
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=GPU, visionBackend=GPU, maxTokens=1024, cache=no",
+                useCacheDir = false,
+                clearCacheBefore = true
+            ) { modelPath, _ ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.GPU,
+                    visionBackend = LmBackendKind.GPU,
+                    maxNumTokens = 1024,
+                    maxNumImages = 1,
+                    cacheDir = null
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=CPU, maxTokens=2048, cache=no",
+                useCacheDir = false,
+                clearCacheBefore = true
+            ) { modelPath, _ ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.CPU,
+                    maxNumTokens = 2048,
+                    maxNumImages = 1,
+                    cacheDir = null
+                )
+            },
+            LmEngineCandidate(
+                description = "backend=CPU, visionBackend=GPU, maxTokens=2048, cache=no",
+                useCacheDir = false
+            ) { modelPath, _ ->
+                LmEngineConfigSpec(
+                    modelPath = modelPath,
+                    backend = LmBackendKind.CPU,
+                    visionBackend = LmBackendKind.GPU,
+                    maxNumTokens = 2048,
+                    maxNumImages = 1,
+                    cacheDir = null
+                )
+            }
+        )
     }
 
     private val lock = Any()
-    private var engine: Engine? = null
+    private var engine: LmEngineSession? = null
     private var loadedModelPath: String? = null
+    private var activeCandidateIndex: Int = 0
 
     @Volatile
     override var lastModelLoadTimeMs: Long = 0L
@@ -459,76 +677,115 @@ class OfficialLiteRtLmRunner(
         private set
 
     @Volatile
-    private var activeConversation: Conversation? = null
+    private var activeConversation: LmConversationSession? = null
 
     override val isInitialized: Boolean
         get() = synchronized(lock) { engine?.isInitialized() == true }
 
+    private fun isolatedModelCacheDir(modelFile: File): File =
+        File(File(cacheDir, CACHE_SUBDIR_NAME), modelFile.nameWithoutExtension)
+
+    private fun clearIsolatedCache(modelFile: File) {
+        try {
+            val dir = isolatedModelCacheDir(modelFile)
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            Log.w(SCENE_TAG, "Failed clearing LiteRT-LM cache directory", t)
+        }
+    }
+
     override fun ensureModelLoaded(modelFile: File): Long {
-        ensureEngine(modelFile)
+        ensureEngine(modelFile, startCandidateIndex = 0)
         return lastModelLoadTimeMs
     }
 
-    private fun ensureEngine(modelFile: File): Engine = synchronized(lock) {
+    private fun closeCurrentEngineLocked() {
         val current = engine
-        if (current != null && current.isInitialized() && loadedModelPath == modelFile.absolutePath) {
-            return current
-        }
-        try {
-            current?.close()
-        } catch (_: Throwable) {
-        }
         engine = null
         loadedModelPath = null
-
-        val candidateConfigs = listOf(
-            "backend=CPU, visionBackend=CPU" to EngineConfig(
-                modelPath = modelFile.absolutePath,
-                backend = Backend.CPU(),
-                visionBackend = Backend.CPU(),
-                audioBackend = null,
-                maxNumTokens = MAX_NUM_TOKENS,
-                maxNumImages = 1,
-                cacheDir = cacheDir.absolutePath
-            )
-        )
-
-        var lastError: Throwable? = null
-        for ((desc, config) in candidateConfigs) {
-            val startMs = SystemClock.elapsedRealtime()
+        if (current != null) {
             try {
-                val mem = SceneDiagnosticsCollector.collect(context)
-                Log.i(
-                    SCENE_TAG,
-                    "Initializing LiteRT-LM ($LITERTLM_ARTIFACT_VERSION) [$desc, maxNumTokens=$MAX_NUM_TOKENS] from ${modelFile.absolutePath} (${modelFile.length() / (1024 * 1024)} MB) | ${mem.formatSummary()}"
-                )
-                val created = Engine(config)
-                created.initialize()
-                val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
-                engine = created
-                loadedModelPath = modelFile.absolutePath
-                lastModelLoadTimeMs = elapsedMs
-                activeBackendSummary = desc
-                val afterMem = SceneDiagnosticsCollector.collect(context)
-                Log.i(
-                    SCENE_TAG,
-                    "LiteRT-LM Engine initialized in ${elapsedMs}ms [$desc] | ${afterMem.formatSummary()}"
-                )
-                return created
-            } catch (t: Throwable) {
-                lastError = t
-                val failMem = SceneDiagnosticsCollector.collect(context)
-                Log.w(
-                    SCENE_TAG,
-                    "LiteRT-LM Engine.initialize failed for [$desc]: ${t.message} | ${failMem.formatSummary()}",
-                    t
-                )
+                current.close()
+            } catch (_: Throwable) {
             }
         }
-
-        val errMsg = lastError?.message ?: "Unknown LiteRT-LM Engine initialization error"
-        throw SceneModelLoadException("LiteRT-LM Engine failed to load: $errMsg", lastError)
     }
+
+    private fun ensureEngine(modelFile: File, startCandidateIndex: Int = 0): Pair<LmEngineSession, Int> =
+        synchronized(lock) {
+            val current = engine
+            if (
+                current != null &&
+                current.isInitialized() &&
+                loadedModelPath == modelFile.absolutePath &&
+                startCandidateIndex <= activeCandidateIndex
+            ) {
+                return current to activeCandidateIndex
+            }
+            closeCurrentEngineLocked()
+
+            val candidates = buildCandidateConfigs()
+            var lastError: Throwable? = null
+            val failedSummaries = mutableListOf<String>()
+
+            for (idx in startCandidateIndex until candidates.size) {
+                val candidate = candidates[idx]
+                if (candidate.clearCacheBefore) {
+                    clearIsolatedCache(modelFile)
+                }
+                val modelCachePath = if (candidate.useCacheDir) {
+                    isolatedModelCacheDir(modelFile).apply { mkdirs() }.absolutePath
+                } else {
+                    null
+                }
+                val config = candidate.configBuilder(modelFile.absolutePath, modelCachePath)
+                val startMs = SystemClock.elapsedRealtime()
+                var created: LmEngineSession? = null
+                try {
+                    val mem = SceneDiagnosticsCollector.collect(context)
+                    Log.i(
+                        SCENE_TAG,
+                        "Initializing LiteRT-LM ($LITERTLM_ARTIFACT_VERSION) [${candidate.description}] from ${modelFile.absolutePath} (${modelFile.length() / (1024 * 1024)} MB) | ${mem.formatSummary()}"
+                    )
+                    created = sessionFactory.createEngine(config)
+                    created.initialize()
+                    val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    engine = created
+                    loadedModelPath = modelFile.absolutePath
+                    activeCandidateIndex = idx
+                    lastModelLoadTimeMs = elapsedMs
+                    activeBackendSummary = candidate.description
+                    val afterMem = SceneDiagnosticsCollector.collect(context)
+                    Log.i(
+                        SCENE_TAG,
+                        "LiteRT-LM Engine initialized in ${elapsedMs}ms [${candidate.description}] | ${afterMem.formatSummary()}"
+                    )
+                    return created to idx
+                } catch (t: Throwable) {
+                    try {
+                        created?.close()
+                    } catch (_: Throwable) {
+                    }
+                    if (t is CancellationException) throw t
+                    lastError = t
+                    failedSummaries += "${candidate.description}: ${t.message ?: t.javaClass.simpleName}"
+                    val failMem = SceneDiagnosticsCollector.collect(context)
+                    Log.w(
+                        SCENE_TAG,
+                        "LiteRT-LM Engine.initialize failed for [${candidate.description}]: ${t.message} | ${failMem.formatSummary()}",
+                        t
+                    )
+                }
+            }
+
+            val errMsg = lastError?.message ?: "Unknown LiteRT-LM Engine initialization error"
+            throw SceneModelLoadException(
+                "LiteRT-LM Engine failed to load ($errMsg) [tried: ${failedSummaries.joinToString("; ")}]",
+                lastError
+            )
+        }
 
     override suspend fun streamMultimodalPrompt(
         modelFile: File,
@@ -536,36 +793,78 @@ class OfficialLiteRtLmRunner(
         prompt: String,
         onTokenChunk: (String) -> Unit
     ) {
-        val activeEngine = ensureEngine(modelFile)
-        val conversationConfig = ConversationConfig(
-            samplerConfig = SamplerConfig(
-                topK = 20,
-                topP = 0.9,
-                temperature = 0.2
-            )
+        val conversationConfig = LmSamplerSpec(
+            topK = 20,
+            topP = 0.9,
+            temperature = 0.2
         )
-        val conversation = activeEngine.createConversation(conversationConfig)
-        activeConversation = conversation
-        try {
-            val contents = Contents.of(
-                Content.ImageBytes(imagePngBytes),
-                Content.Text(prompt)
-            )
-            conversation.sendMessageAsync(contents).collect { message ->
-                currentCoroutineContext().ensureActive()
-                val chunk = extractText(message)
-                if (chunk.isNotEmpty()) {
-                    onTokenChunk(chunk)
-                }
-            }
-        } finally {
-            activeConversation = null
-            try {
-                conversation.close()
-            } catch (t: Throwable) {
-                Log.w(SCENE_TAG, "Failed to close LiteRT-LM conversation", t)
+        val candidates = buildCandidateConfigs()
+        val failedSummaries = mutableListOf<String>()
+        var lastError: Throwable? = null
+        var nextIndex = synchronized(lock) {
+            if (engine != null && engine!!.isInitialized() && loadedModelPath == modelFile.absolutePath) {
+                activeCandidateIndex
+            } else {
+                0
             }
         }
+
+        while (nextIndex < candidates.size) {
+            val (activeEngine, usedIndex) = ensureEngine(modelFile, startCandidateIndex = nextIndex)
+            val candidateDesc = candidates[usedIndex].description
+            var conversation: LmConversationSession? = null
+            var emittedAnyToken = false
+            try {
+                conversation = activeEngine.createConversation(conversationConfig)
+                Log.i(SCENE_TAG, "LiteRT-LM createConversation succeeded [$candidateDesc]")
+                activeConversation = conversation
+                conversation.sendMultimodal(
+                    imagePngBytes = imagePngBytes,
+                    prompt = prompt,
+                    onTokenChunk = { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            emittedAnyToken = true
+                        }
+                        onTokenChunk(chunk)
+                    }
+                )
+                return
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is OutOfMemoryError || emittedAnyToken) {
+                    throw t
+                }
+                lastError = t
+                failedSummaries += "$candidateDesc: ${t.message ?: t.javaClass.simpleName}"
+                Log.w(
+                    SCENE_TAG,
+                    "LiteRT-LM multimodal session failed before first token [$candidateDesc]: ${t.message}; trying fallback",
+                    t
+                )
+                synchronized(lock) {
+                    closeCurrentEngineLocked()
+                }
+                clearIsolatedCache(modelFile)
+                nextIndex = usedIndex + 1
+            } finally {
+                activeConversation = null
+                try {
+                    conversation?.close()
+                } catch (t: Throwable) {
+                    Log.w(SCENE_TAG, "Failed to close LiteRT-LM conversation", t)
+                }
+            }
+        }
+
+        val rawMsg = lastError?.message?.trim().orEmpty()
+        val summary = when {
+            rawMsg.isEmpty() -> "Failed to create LiteRT-LM multimodal conversation"
+            rawMsg.startsWith("Failed to create conversation", ignoreCase = true) -> rawMsg
+            else -> "Failed to create conversation: $rawMsg"
+        }
+        throw SceneModelLoadException(
+            "$summary [tried: ${failedSummaries.joinToString("; ")}]",
+            lastError
+        )
     }
 
     override fun cancelCurrent() {
@@ -584,13 +883,8 @@ class OfficialLiteRtLmRunner(
             } catch (_: Throwable) {
             }
             activeConversation = null
-            try {
-                engine?.close()
-            } catch (t: Throwable) {
-                Log.w(SCENE_TAG, "Error closing LiteRT-LM engine during releaseMemory", t)
-            }
-            engine = null
-            loadedModelPath = null
+            closeCurrentEngineLocked()
+            activeCandidateIndex = 0
             activeBackendSummary = "released"
         }
         Log.i(SCENE_TAG, "Released LiteRT-LM native Engine weights & KV cache")
@@ -598,15 +892,6 @@ class OfficialLiteRtLmRunner(
 
     override fun close() {
         releaseMemory()
-    }
-
-    private fun extractText(message: Message): String {
-        val textParts = message.contents.contents.filterIsInstance<Content.Text>()
-        return if (textParts.isNotEmpty()) {
-            textParts.joinToString("") { it.text }
-        } else {
-            ""
-        }
     }
 }
 

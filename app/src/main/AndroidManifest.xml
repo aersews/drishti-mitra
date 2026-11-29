@@ -48,6 +48,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DrishtiMitra"
         tools:targetApi="36">
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

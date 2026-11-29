@@ -41,9 +41,9 @@ app can honestly measure.
   takes a copied `Bitmap` snapshot from `FrameSource.snapshotLatestBitmap()`,
   pauses automatic detector alerts (and announces that they are paused), and
   runs an on-device vision-language model (`gemma-4-E2B-it.litertlm`, Apache-2.0)
-  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`,
-  using `EngineConfig(..., maxNumTokens = 2048, visionBackend = Backend.GPU())`
-  with automatic CPU fallback and `Contents.of(Content.ImageBytes(...), Content.Text(...))`).
+  via Google's LiteRT-LM API (`com.google.ai.edge.litertlm:litertlm-android:0.19.1`,
+  using `EngineConfig(..., maxNumTokens = 1024, visionBackend = Backend.CPU())`
+  with automatic CPU/GPU fallback and `Contents.of(Content.ImageBytes(...), Content.Text(...))`).
   The prompt is grounded with the detector's current confirmed objects
   (object label, direction, and coarse distance band) and instructs the model to
   describe only what is visible, mention rough positions, say `"मुझे पक्का नहीं पता"`
@@ -369,7 +369,7 @@ main UI screens.
    - **Source:** `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
    - **License:** Apache 2.0.
    - **SHA-256:** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
-   - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.16.1`.
+   - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.19.1`.
    - **Evaluation status and failure modes:** see [MODEL_CARD.md](MODEL_CARD.md).
 
 ## Privacy details

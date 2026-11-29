@@ -56,6 +56,7 @@ import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.ui.theme.TextSecondary
 import org.drishtimitra.app.vision.AndroidMemoryGuard
 import org.drishtimitra.app.vision.DetectorModelChoice
+import org.drishtimitra.app.vision.FaceModelChoice
 import org.drishtimitra.app.vision.SceneVlmChoice
 
 @Composable
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onSetSpeed: (SpeechSpeed) -> Unit,
     onAutoAlerts: (Boolean) -> Unit,
     onVibration: (Boolean) -> Unit,
+    onContinuousVoiceListening: (Boolean) -> Unit = {},
     onSetDetectorModel: (DetectorModelChoice) -> Unit = {},
     onReplayTutorial: () -> Unit,
     onOpenPhoneSettings: () -> Unit,
@@ -78,6 +80,11 @@ fun SettingsScreen(
     onSelectSceneModelFile: () -> Unit = {},
     onSetKnownPeopleEnabled: (Boolean) -> Unit = {},
     onSetKnownPeopleThumbnails: (Boolean) -> Unit = {},
+    onGrantFaceModelConsent: () -> Unit = {},
+    onSetFaceModelChoice: (FaceModelChoice) -> Unit = {},
+    onDeleteFaceModel: () -> Unit = {},
+    onOpenFaceModelBrowserDownload: () -> Unit = {},
+    onSelectFaceModelFile: () -> Unit = {},
     onOpenCaregiverMode: () -> Unit = {},
     onOpenVoiceDebug: () -> Unit = {},
     onOpenFaceDebug: () -> Unit = {},
@@ -207,6 +214,12 @@ fun SettingsScreen(
                         onCheckedChange = onVibration,
                         testTag = "settings_vibration"
                     )
+                    ToggleRow(
+                        title = PhraseBook.continuousListeningLabel.forLanguage(language),
+                        checked = state.continuousVoiceListening,
+                        onCheckedChange = onContinuousVoiceListening,
+                        testTag = "settings_continuous_listening"
+                    )
                 }
 
                 SectionCard(
@@ -303,6 +316,135 @@ fun SettingsScreen(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
                     ) {
                         Text(PhraseBook.caregiverModeButton.forLanguage(language))
+                    }
+                }
+
+                SectionCard(borderColor = if (state.faceEmbedderAvailable) Success else Amber) {
+                    Text(
+                        text = PhraseBook.faceModelSectionTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.faceEmbedderAvailable) Success else Amber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LanguageChip(
+                            label = if (language == AppLanguage.HINDI) {
+                                FaceModelChoice.FACENET_512.displayNameHi
+                            } else {
+                                FaceModelChoice.FACENET_512.displayNameEn
+                            },
+                            selected = state.faceModelChoice == FaceModelChoice.FACENET_512,
+                            testTag = "settings_face_model_facenet_512",
+                            onClick = { onSetFaceModelChoice(FaceModelChoice.FACENET_512) }
+                        )
+                        LanguageChip(
+                            label = if (language == AppLanguage.HINDI) {
+                                FaceModelChoice.MOBILEFACENET.displayNameHi
+                            } else {
+                                FaceModelChoice.MOBILEFACENET.displayNameEn
+                            },
+                            selected = state.faceModelChoice == FaceModelChoice.MOBILEFACENET,
+                            testTag = "settings_face_model_mobilefacenet",
+                            onClick = { onSetFaceModelChoice(FaceModelChoice.MOBILEFACENET) }
+                        )
+                    }
+                    Text(
+                        text = if (language == AppLanguage.HINDI) {
+                            state.faceModelChoice.shortDescriptionHi
+                        } else {
+                            state.faceModelChoice.shortDescriptionEn
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.testTag("settings_face_model_description")
+                    )
+                    Text(
+                        text = state.faceModelStatusText.ifBlank {
+                            if (state.faceEmbedderAvailable) {
+                                PhraseBook.faceModelInstalledReady.forLanguage(language)
+                            } else {
+                                PhraseBook.faceModelNotInstalledLabel.forLanguage(language)
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.faceEmbedderAvailable) Success else TextPrimary,
+                        modifier = Modifier.testTag("settings_face_model_status")
+                    )
+                    Text(
+                        text = PhraseBook.faceModelConsentNotice.forLanguage(language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (!state.faceModelConsentGranted && !state.faceModelInstalled) {
+                        Button(
+                            onClick = onGrantFaceModelConsent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_face_model_consent_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber,
+                                contentColor = OnAmber
+                            )
+                        ) {
+                            Text(
+                                text = PhraseBook.faceModelConsentButton.forLanguage(language),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onOpenFaceModelBrowserDownload,
+                            enabled = !state.faceModelImporting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_face_model_download_browser_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(2.dp, Border),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                        ) {
+                            Text(PhraseBook.faceModelDownloadBrowserButton.forLanguage(language))
+                        }
+                        Button(
+                            onClick = onSelectFaceModelFile,
+                            enabled = !state.faceModelImporting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_face_model_import_file_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber,
+                                contentColor = OnAmber
+                            )
+                        ) {
+                            Text(
+                                text = PhraseBook.faceModelImportFileButton.forLanguage(language),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (state.faceModelInstalled && !state.faceModelImporting) {
+                            OutlinedButton(
+                                onClick = onDeleteFaceModel,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .testTag("settings_face_model_delete_button"),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(2.dp, Danger),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)
+                            ) {
+                                Text(PhraseBook.faceModelDeleteButton.forLanguage(language))
+                            }
+                        }
+                    }
+                    if (state.faceModelSideloadPath.isNotBlank()) {
+                        Text(
+                            text = "ADB / Sideload: ${state.faceModelSideloadPath}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
                     }
                 }
 

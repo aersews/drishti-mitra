@@ -183,8 +183,8 @@ adb shell monkey -p org.drishtimitra.app --pct-syskeys 0 --throttle 150 -v 2000
 | `androidx.compose.*` (`compose-bom` incl. `material3`, `material-icons-extended`) | `2024.09.00` | Apache-2.0 | https://developer.android.com/jetpack/compose | **Yes** | Standard attribution. |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | `1.10.2` | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines | **Yes** | Standard attribution. |
 | `com.google.mediapipe:tasks-vision` | `0.10.35` | Apache-2.0 | https://github.com/google-ai-edge/mediapipe | **Yes** | Runs `EfficientDet-Lite2` and `BlazeFace`. |
-| `com.google.ai.edge.litert:litert` | `1.4.2` | Apache-2.0 | https://github.com/google-ai-edge/LiteRT | **Yes** | Runs `YOLO26n` `.tflite`. |
-| `com.google.ai.edge.litertlm:litertlm-android` | `0.16.1` | Apache-2.0 | https://github.com/google-ai-edge/LiteRT-LM | **Yes** | Runs on-device `.litertlm` VLM (0.16.1 supports Gemma 4 multi-signature vision encoder). |
+| `com.google.ai.edge.litert:litert` | `1.4.2` | Apache-2.0 | https://github.com/google-ai-edge/LiteRT | **Yes** | Runs `YOLO26n` / face `.tflite`. |
+| `com.google.ai.edge.litertlm:litertlm-android` | `0.19.1` | Apache-2.0 | https://github.com/google-ai-edge/LiteRT-LM | **Yes** | Runs on-device `.litertlm` VLM (0.19.1 supports SmolVLM2-500M and Gemma 4 external TFLiteWeights). |
 | `com.google.mlkit:text-recognition-devanagari` (+ `text-recognition-bundled-common:17.0.0`) | `16.0.1` | **ML Kit Terms of Service** | https://developers.google.com/ml-kit/terms | **Yes (with ToS)** | Bundled offline OCR; review ML Kit ToS compliance; transitive `INTERNET` removed via manifest `tools:node="remove"`. |
 | `Plus Jakarta Sans` & `JetBrains Mono` fonts | bundled `.ttf` | SIL OFL-1.1 | `licenses/OFL-*.txt` | **Yes** | Preserve OFL copyright notices (`NOTICE` + `licenses/`). |
 

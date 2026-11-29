@@ -67,6 +67,7 @@ fun FaceDebugScreen(
     onToggleKnownPeople: (Boolean) -> Unit,
     onToggleTestFakeEmbedder: () -> Unit,
     onPushToTalk: () -> Unit,
+    onOpenFaceModelSetup: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -201,6 +202,13 @@ fun FaceDebugScreen(
                         color = if (state.faceEmbedderAvailable) Success else Danger,
                         modifier = Modifier.testTag("face_debug_embedder_status")
                     )
+                    if (state.faceModelSideloadPath.isNotBlank()) {
+                        Text(
+                            text = "Face model path: ${state.faceModelSideloadPath}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -239,6 +247,26 @@ fun FaceDebugScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenFaceModelSetup,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("face_debug_open_model_setup"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(2.dp, Amber),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)
+                    ) {
+                        Text(
+                            text = if (language == AppLanguage.HINDI) {
+                                "सेटिंग्स में FaceNet-512 / MobileFaceNet जोड़ें"
+                            } else {
+                                "Download / Select FaceNet-512 Model in Settings"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 

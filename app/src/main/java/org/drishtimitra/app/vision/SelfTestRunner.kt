@@ -248,7 +248,7 @@ object SelfTestRunner {
         }
         val faceFix = when {
             faceDetRes.isFailure -> "Check blaze_face_short_range.tflite asset in APK"
-            !faceEmbedder.isAvailable -> "Install commercial face_embedder.tflite weights (Step 0 License Gate pending)"
+            !faceEmbedder.isAvailable -> "Download FaceNet-512 (~90 MB) or MobileFaceNet (~5 MB) in Settings -> Known People and select the .tflite file"
             else -> null
         }
         emit(

@@ -163,6 +163,12 @@ fun VoiceDebugScreen(
                         modifier = Modifier.testTag("voice_debug_availability")
                     )
                     Text(
+                        text = "Hands-free always-on: ${state.continuousVoiceListening} · Standby active: ${state.isPassiveVoiceStandby}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.isPassiveVoiceStandby) Success else TextSecondary,
+                        modifier = Modifier.testTag("voice_debug_continuous_status")
+                    )
+                    Text(
                         text = "Active vision model mode: ${state.activeVisionModelLabel}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary

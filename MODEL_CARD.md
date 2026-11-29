@@ -58,7 +58,7 @@ Drishti Mitra supports two **Apache-2.0** `.litertlm` vision-language models sel
     `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
   - **Checksum (SHA-256):** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
   - **License:** Apache License 2.0 (commercial-use and Apache-2.0 compatible; selected over `gemma-3n-E2B-it-litert-lm` because Gemma 3n uses Google's gated custom Gemma Terms of Use, whereas `gemma-4-E2B-it-litert-lm` is published under Apache-2.0. Sideloaded `gemma-3n-E2B-it-int4.litertlm` files in `files/models/` are also recognized if manually placed by a developer).
-  - **Runtime & Stability:** Google AI Edge LiteRT-LM Android SDK (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`), running `Backend.CPU()` for both decoder and vision encoder (`maxNumTokens = 1024`) to prevent ARM Mali OpenCL driver crashes and automatically unmapping the native `Engine` after inference on `< 10 GB` RAM phones before CameraX resumes.
+  - **Runtime & Stability:** Google AI Edge LiteRT-LM Android SDK (`com.google.ai.edge.litertlm:litertlm-android:0.19.1`), running `Backend.CPU()` for both decoder and vision encoder (`maxNumTokens = 1024`) with automatic GPU/cache fallbacks and unmapping the native `Engine` after inference on `< 10 GB` RAM phones before CameraX resumes.
 
 ### 3. On-Demand Devanagari & Latin Text Recognition (Bundled in APK)
 
@@ -85,11 +85,12 @@ Drishti Mitra supports two **Apache-2.0** `.litertlm` vision-language models sel
 - **Checksum (SHA-256):** `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
 - **License & Training Data:** Apache License 2.0 (Google internal consented datasets; passes Step 0 License Gate for commercial closed- or open-source distribution).
 
-### 5. Phase 4 Known People — Face Embedding Model (Step 0 License Gate Status: Pending Selection)
+### 5. Phase 4 Known People — Face Embedding Model (User-Consented Install / Import, Zero Weights Bundled in APK)
 
-- **Interface:** `org.drishtimitra.app.vision.FaceEmbedder` (`UnconfiguredCommercialFaceEmbedder` in production; `FakeFaceEmbedder` in unit tests and debug FAR/FRR harness).
-- **Why no pretrained face-embedding weights are bundled yet (Step 0 License Gate):**
-  Almost all publicly downloadable open-weight face recognition embedding models (`MobileFaceNet`, `GhostFaceNets`, `InsightFace / ArcFace`, `EdgeFace`, `SFace`, `FaceNet`) are trained on datasets whose licenses restrict use to **non-commercial academic research only** (`MS-Celeb-1M` / `MS1MV2` / `MS1MV3`, `Glint360K`, `WebFace260M`, `CASIA-WebFace`, `VGGFace2`, `MegaFace`) or carry explicit non-commercial weight clauses. Per Step 0 rules, Drishti Mitra does **not** ship unlicensed or non-commercial weights and does **not** ship placeholder embeddings in production.
+- **Interface & Runtimes:** `org.drishtimitra.app.vision.FaceEmbedder` with `LiteRtFaceEmbedder` (standard Google AI Edge LiteRT `Interpreter` supporting NHWC/NCHW & `FLOAT32`/`UINT8`/`INT8` tensors for `.tflite` models such as `facenet_512.tflite` and `mobilefacenet.tflite`), `MediaPipeFaceEmbedder` (for `.tflite` files bundled with MediaPipe Vision metadata), `UnconfiguredCommercialFaceEmbedder` when no external model is installed yet, and `FakeFaceEmbedder` in unit tests / debug FAR-FRR harness.
+- **User-Consented Setup (`FaceModelStore`):** No face-embedding weights are bundled in the APK (`zero INTERNET permission`). Users can read the privacy notice in Settings -> Face Recognition Model, download either **FaceNet-512** (`160x160` RGB, 512-dim, best accuracy, ~90 MB) or **MobileFaceNet** (`112x112` RGB, compact ~5 MB) in the phone's browser, and import the `.tflite` file via Android's document picker.
+- **Why no pretrained face-embedding weights are bundled inside the APK (Step 0 License Gate):**
+  Almost all publicly downloadable open-weight face recognition embedding models (`MobileFaceNet`, `GhostFaceNets`, `InsightFace / ArcFace`, `EdgeFace`, `SFace`, `FaceNet`) are trained on datasets whose licenses restrict use to **non-commercial academic research only** (`MS-Celeb-1M` / `MS1MV2` / `MS1MV3`, `Glint360K`, `WebFace260M`, `CASIA-WebFace`, `VGGFace2`, `MegaFace`) or carry explicit non-commercial weight clauses. Per Step 0 rules, Drishti Mitra bundles zero unlicensed weights in the APK and never generates placeholder embeddings in production.
 
 #### Ranked Candidate Face-Embedding Models for Maintainer / Legal Decision
 

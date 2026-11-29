@@ -124,12 +124,12 @@ object VoiceCommandMatcher {
     )
 
     private val YES_PHRASES = listOf(
-        "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "affirmative",
-        "save", "save it", "save data", "register", "add",
-        "haan", "han", "ha", "haan ji", "hanji", "bilkul", "sahi", "sahi hai", "theek hai",
+        "yes", "yeah", "yep", "yup", "yes please", "sure", "ok", "okay", "correct", "right", "affirmative",
+        "save", "save it", "save data", "save person", "register", "add",
+        "haan", "han", "ha", "haan ji", "hanji", "haan bhai", "bilkul", "sahi", "sahi hai", "theek hai",
         "हाँ", "हा", "हां", "हाँ जी", "हां जी", "जी हाँ", "जी", "बिल्कुल", "सही", "सही है",
-        "ठीक", "ठीक है", "अच्छा", "जरूर", "ज़रूर",
-        "यस", "येस", "यास", "सेव", "सेव करो", "जोड़ो", "जोड़ दो", "रजिस्टर"
+        "ठीक", "ठीक है", "अच्छा", "जरूर", "ज़रूर", "या", "यस सर",
+        "यस", "येस", "यास", "सेव", "सेव करो", "सेव कर दो", "नाम जोड़ो", "जोड़ो", "जोड़ दो", "रजिस्टर"
     )
 
     private val NO_PHRASES = listOf(

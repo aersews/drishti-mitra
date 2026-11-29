@@ -55,7 +55,7 @@ explicit consent in Settings, and selects the downloaded file via the Android
 system document picker (`ACTION_OPEN_DOCUMENT`), which grants one-file read
 access without requiring broad storage permissions.
 
-All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`)
+All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.19.1`)
 and on-device text recognition (`com.google.mlkit:text-recognition-devanagari:16.0.1`,
 which statically bundles both Devanagari and Latin OCR models inside the APK)
 run 100% locally on the device. Camera snapshots taken on long-press or when

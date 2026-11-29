@@ -12,7 +12,7 @@ androidxTestCore = "1.6.1"
 robolectric = "4.16.1"
 coroutines = "1.10.2"
 litert = "1.4.2"
-litertlm = "0.16.1"
+litertlm = "0.19.1"
 mlkitTextRecognitionDevanagari = "16.0.1"
 
 [libraries]

@@ -241,8 +241,71 @@ class VoiceAndSpeechPolicyTest {
         vm.handleTranscriptCandidates(listOf("save it"))
         assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_NAME, vm.registrationStateMachine.stage)
 
-        // Clean up test face store & state machine
+        // 6. "yes yes" and Hindi variations match Yes reliably, and VERY_CLOSE PERSON alerts do NOT break active registration
+        assertEquals(VoiceCommand.Yes, VoiceCommandMatcher.match("yes yes"))
+        assertEquals(VoiceCommand.Yes, VoiceCommandMatcher.match("हाँ सेव कर दो"))
+        assertEquals(VoiceCommand.Yes, VoiceCommandMatcher.match("यस सर"))
+
+        val yesYesCandidate = candidate.copy(
+            trackKey = "test-face-yes-yes",
+            embedding = FloatArray(8) { 0f }.also { it[3] = 1f },
+            collectedEmbeddings = listOf(FloatArray(8) { 0f }.also { it[3] = 1f })
+        )
         vm.registrationStateMachine.cancelAndDiscard()
-        vm.encryptedFaceStore.deleteEveryone()
+        vm.registrationStateMachine.considerUnknownFace(yesYesCandidate, nowMs = 30_000L)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_YES_NO, vm.registrationStateMachine.stage)
+
+        val closePersonFrame = org.drishtimitra.app.domain.FrameResult(
+            detections = listOf(
+                org.drishtimitra.app.domain.DetectedObject(
+                    kind = org.drishtimitra.app.domain.ObjectKind.PERSON,
+                    confidence = 0.94f,
+                    box = NormalizedBox(0.20f, 0.15f, 0.80f, 0.90f),
+                    direction = Direction.AHEAD,
+                    distance = DistanceBand.VERY_CLOSE,
+                    isPathObstacle = true
+                )
+            ),
+            latencyMs = 15L,
+            fps = 6f
+        )
+        vm.onFrame(closePersonFrame)
+        vm.onFrame(closePersonFrame)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_YES_NO, vm.registrationStateMachine.stage)
+
+        // Passive standby noise must not emit "notUnderstood" over lastMessage
+        val prevMsg = vm.uiState.value.lastMessage
+        vm.registrationStateMachine.cancelAndDiscard()
+        vm.handleTranscriptCandidates(listOf("random tv background chatter"), fromInteractiveSession = false)
+        assertEquals(prevMsg, vm.uiState.value.lastMessage)
+
+        // Re-enter AWAIT_YES_NO (fresh trackKey) and verify "yes yes" -> "राहुल" -> "yes yes" saves person
+        vm.registrationStateMachine.considerUnknownFace(
+            yesYesCandidate.copy(trackKey = "test-face-yes-yes-save"),
+            nowMs = 40_000L
+        )
+        vm.handleTranscriptCandidates(listOf("yes yes"), fromInteractiveSession = false)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_NAME, vm.registrationStateMachine.stage)
+        vm.handleTranscriptCandidates(listOf("राहुल"), fromInteractiveSession = true)
+        assertEquals(FaceRegistrationStateMachine.Stage.CONFIRM_NAME, vm.registrationStateMachine.stage)
+        vm.handleTranscriptCandidates(listOf("yes yes"), fromInteractiveSession = false)
+        assertEquals(FaceRegistrationStateMachine.Stage.IDLE, vm.registrationStateMachine.stage)
+        assertTrue(vm.uiState.value.registeredPeople.any { it.name == "राहुल" })
+
+        // 7. Continuous voice listening & face model preference persistence
+        vm.setContinuousVoiceListening(false, announce = false)
+        vm.setFaceModelChoice(org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET)
+        vm.grantFaceModelDownloadConsent()
+        val reloadedVm = DrishtiViewModel(app)
+        assertFalse(reloadedVm.uiState.value.continuousVoiceListening)
+        assertEquals(org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET, reloadedVm.uiState.value.faceModelChoice)
+        assertTrue(reloadedVm.uiState.value.faceModelConsentGranted)
+
+        // Clean up test prefs, face store & state machine so sibling tests see defaults
+        reloadedVm.setContinuousVoiceListening(true, announce = false)
+        reloadedVm.setFaceModelChoice(org.drishtimitra.app.vision.FaceModelChoice.FACENET_512)
+        reloadedVm.registrationStateMachine.cancelAndDiscard()
+        reloadedVm.encryptedFaceStore.deleteEveryone()
     }
 }
+

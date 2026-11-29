@@ -593,4 +593,93 @@ class KnownPeopleTest {
             tracker.clear()
         }
     }
+
+    @Test
+    fun `face model store validates TFL3 magic rejects invalid files and resolves FaceNet 512 before MobileFaceNet`() {
+        val tempRoot = Files.createTempDirectory("drishti_face_model_store_test").toFile()
+        try {
+            val primaryDir = File(tempRoot, "primary")
+            val fallbackDir = File(tempRoot, "fallback")
+            val store = org.drishtimitra.app.vision.FaceModelStore(
+                modelsDir = primaryDir,
+                fallbackModelsDir = fallbackDir
+            )
+
+            assertFalse(store.isModelInstalled())
+            assertEquals(160, org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.expectedInputSizePx)
+            assertEquals(512, org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.expectedEmbeddingDim)
+            assertTrue(org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.downloadUrl.startsWith("https://huggingface.co/"))
+            assertTrue(org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET.downloadUrl.startsWith("https://raw.githubusercontent.com/"))
+            assertEquals(
+                org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET,
+                org.drishtimitra.app.vision.FaceModelChoice.fromFilename("mobilefacenet.tflite")
+            )
+            assertEquals(
+                org.drishtimitra.app.vision.FaceModelChoice.FACENET_512,
+                org.drishtimitra.app.vision.FaceModelChoice.fromFilename("facenet.tflite")
+            )
+
+            // 1. HTML / non-TFL3 binary must be rejected cleanly
+            val htmlRes = store.importFromStream(
+                input = "<!DOCTYPE html><html>not a model</html>".byteInputStream(),
+                targetFilename = org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.filename,
+                minValidBytes = 128L
+            )
+            assertTrue(htmlRes.isFailure)
+            assertFalse(store.isModelInstalled(minBytes = 128L))
+
+            // Helper to create valid TFL3 flatbuffer header bytes
+            fun validTfliteBytes(size: Int = 512): ByteArray = ByteArray(size) { 0x1A }.apply {
+                this[4] = 'T'.code.toByte()
+                this[5] = 'F'.code.toByte()
+                this[6] = 'L'.code.toByte()
+                this[7] = '3'.code.toByte()
+            }
+
+            // 2. Import MobileFaceNet first -> resolves MobileFaceNet
+            val mobRes = store.importFromStream(
+                input = validTfliteBytes(512).inputStream(),
+                targetFilename = org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET.filename,
+                minValidBytes = 128L
+            )
+            assertTrue(mobRes.isSuccess)
+            assertEquals(
+                org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET.filename,
+                store.resolveInstalledModelFile(
+                    org.drishtimitra.app.vision.FaceModelChoice.FACENET_512,
+                    minBytes = 128L
+                )?.name
+            )
+
+            // 3. Import FaceNet-512 -> preferred FaceNet-512 resolves first
+            val facenetRes = store.importFromStream(
+                input = validTfliteBytes(1024).inputStream(),
+                targetFilename = org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.filename,
+                minValidBytes = 128L
+            )
+            assertTrue(facenetRes.isSuccess)
+            assertEquals(
+                org.drishtimitra.app.vision.FaceModelChoice.FACENET_512.filename,
+                store.resolveInstalledModelFile(
+                    org.drishtimitra.app.vision.FaceModelChoice.FACENET_512,
+                    minBytes = 128L
+                )?.name
+            )
+            assertEquals(
+                org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET.filename,
+                store.resolveInstalledModelFile(
+                    org.drishtimitra.app.vision.FaceModelChoice.MOBILEFACENET,
+                    minBytes = 128L
+                )?.name
+            )
+
+            // 4. Delete all installed models -> store reports empty again
+            val deletedCount = store.deleteInstalledModels()
+            assertEquals(2, deletedCount)
+            assertFalse(store.isModelInstalled(minBytes = 128L))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }
+

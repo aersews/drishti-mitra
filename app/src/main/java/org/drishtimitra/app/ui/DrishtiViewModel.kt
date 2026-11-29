@@ -62,6 +62,8 @@ import org.drishtimitra.app.vision.FaceDetectorEngine
 import org.drishtimitra.app.vision.FaceEvaluationReport
 import org.drishtimitra.app.vision.FaceEvaluator
 import org.drishtimitra.app.vision.FaceEmbedder
+import org.drishtimitra.app.vision.FaceModelChoice
+import org.drishtimitra.app.vision.FaceModelStore
 import org.drishtimitra.app.vision.FacePipelineFrameResult
 import org.drishtimitra.app.vision.FacePipelineRunner
 import org.drishtimitra.app.vision.FakeFaceEmbedder
@@ -128,6 +130,8 @@ data class DrishtiUiState(
     val ttsReady: Boolean = false,
     val hindiAvailable: Boolean = true,
     val isListening: Boolean = false,
+    val continuousVoiceListening: Boolean = true,
+    val isPassiveVoiceStandby: Boolean = false,
     val isSpeaking: Boolean = false,
     val isExplainingScene: Boolean = false,
     val isReadingText: Boolean = false,
@@ -153,6 +157,12 @@ data class DrishtiUiState(
     // Phase 4: Known People state (OFF by default until explicit user consent)
     val knownPeopleEnabled: Boolean = false,
     val knownPeopleSaveThumbnails: Boolean = true,
+    val faceModelChoice: FaceModelChoice = FaceModelChoice.FACENET_512,
+    val faceModelInstalled: Boolean = false,
+    val faceModelConsentGranted: Boolean = false,
+    val faceModelImporting: Boolean = false,
+    val faceModelStatusText: String = "",
+    val faceModelSideloadPath: String = "",
     val faceEmbedderAvailable: Boolean = false,
     val faceEmbedderDescription: String = "",
     val usingTestFakeEmbedder: Boolean = false,
@@ -247,6 +257,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_SCENE_AUTO_RELEASE = "scene_vlm_auto_release"
         private const val KEY_KNOWN_PEOPLE_ENABLED = "known_people_enabled"
         private const val KEY_KNOWN_PEOPLE_THUMBNAILS = "known_people_thumbnails"
+        private const val KEY_FACE_MODEL_CONSENT = "face_model_consent"
+        private const val KEY_FACE_MODEL_CHOICE = "face_model_choice"
+        private const val KEY_CONTINUOUS_VOICE = "continuous_voice_listening"
         private const val KEY_DETECTOR_MODEL = "detector_model_id"
         const val DEFAULT_EVAL_DIR_NAME = "eval_dataset"
         const val DEFAULT_FACE_EVAL_DIR_NAME = "face_eval_dataset"
@@ -263,6 +276,13 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private val evaluator = DetectorEvaluator()
     private val faceEvaluator = FaceEvaluator()
     val sceneModelStore = SceneModelStore(application)
+    val faceModelStore = FaceModelStore(application)
+    private val initialFaceModelChoice: FaceModelChoice =
+        FaceModelChoice.fromId(prefs.getString(KEY_FACE_MODEL_CHOICE, null)) ?: FaceModelChoice.FACENET_512
+
+    init {
+        faceModelStore.preferredChoice = initialFaceModelChoice
+    }
 
     val encryptedFaceStore = EncryptedFaceStore(application)
     val knownPersonTracker = KnownPersonTracker()
@@ -294,7 +314,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private var faceDetector: FaceDetectorEngine? = null
 
     @Volatile
-    private var faceEmbedder: FaceEmbedder = MediaPipeFaceEmbedder.createOrFallback(application)
+    private var faceEmbedder: FaceEmbedder =
+        MediaPipeFaceEmbedder.createOrFallback(application, initialFaceModelChoice)
 
     private val facePipelineRunner = FacePipelineRunner(
         faceDetectorProvider = { getOrLoadFaceDetector() },
@@ -346,6 +367,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         onError = ::onAnalyzerError
     )
 
+    private var isHostPaused: Boolean = false
+    private val voiceLoopHandler = Handler(Looper.getMainLooper())
+    private var continuousRetryRunnable: Runnable? = null
+    private var continuousErrorStreak: Int = 0
+    private var continuousRecognizerUnavailable: Boolean = false
+
     private val speech: SpeechController
     private var lastLatencyUpdateAt = 0L
 
@@ -376,8 +403,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }.getOrDefault(SpeechSpeed.NORMAL)
     private val initialResolvedSceneFile = sceneModelStore.resolveInstalledModelFile()
     private val initialSceneModelInstalled = initialResolvedSceneFile != null
+    private val initialResolvedFaceFile = faceModelStore.resolveInstalledModelFile(initialFaceModelChoice)
+    private val initialFaceModelInstalled = faceEmbedder.isAvailable || initialResolvedFaceFile != null
     private val initialKnownPeopleEnabled = prefs.getBoolean(KEY_KNOWN_PEOPLE_ENABLED, false)
     private val initialSaveThumbnails = prefs.getBoolean(KEY_KNOWN_PEOPLE_THUMBNAILS, true)
+    private val initialContinuousVoice = prefs.getBoolean(KEY_CONTINUOUS_VOICE, true)
 
     private val _uiState = MutableStateFlow(
         DrishtiUiState(
@@ -387,6 +417,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             speed = initialSpeed,
             autoAlerts = prefs.getBoolean(KEY_AUTO_ALERTS, true),
             vibration = prefs.getBoolean(KEY_VIBRATION, true),
+            continuousVoiceListening = initialContinuousVoice,
             sceneModelInstalled = initialSceneModelInstalled,
             sceneModelConsentGranted = prefs.getBoolean(KEY_SCENE_MODEL_CONSENT, false),
             sceneModelStatusText = if (initialSceneModelInstalled) {
@@ -404,6 +435,18 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             sceneMemoryThermalText = initialDiagnostics.toCompactSummary(),
             knownPeopleEnabled = initialKnownPeopleEnabled,
             knownPeopleSaveThumbnails = initialSaveThumbnails,
+            faceModelChoice = initialFaceModelChoice,
+            faceModelInstalled = initialFaceModelInstalled,
+            faceModelConsentGranted = prefs.getBoolean(KEY_FACE_MODEL_CONSENT, false),
+            faceModelStatusText = if (faceEmbedder.isAvailable) {
+                "${PhraseBook.faceModelInstalledReady.forLanguage(initialLanguage)} (${faceEmbedder.modelDescription})"
+            } else {
+                PhraseBook.faceModelNotInstalledLabel.forLanguage(initialLanguage)
+            },
+            faceModelSideloadPath = initialResolvedFaceFile?.let { file ->
+                val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
+                "${file.name} (${sizeMb} MB) · ${file.absolutePath}"
+            } ?: faceModelStore.searchedPathsDescription(initialFaceModelChoice),
             faceEmbedderAvailable = faceEmbedder.isAvailable,
             faceEmbedderDescription = faceEmbedder.modelDescription,
             registeredPeople = encryptedFaceStore.listPeople(),
@@ -454,30 +497,43 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
             override fun onSpeakingChanged(speaking: Boolean) {
                 _uiState.update { it.copy(isSpeaking = speaking) }
-                if (!speaking && autoListenAfterTts && registrationStateMachine.isActive) {
-                    autoListenAfterTts = false
-                    val now = SystemClock.elapsedRealtime()
-                    registrationStateMachine.markPromptSpoken(now)
-                    if (_uiState.value.hasMicPermission) {
-                        scheduleRegistrationSilenceTimeout()
-                        Log.d(
-                            FACE_TAG,
-                            "Prompt finished speaking -> auto-starting voice recognizer for ${registrationStateMachine.stage.label}"
-                        )
-                        speech.startListening(_uiState.value.language)
+                if (!speaking) {
+                    if (autoListenAfterTts && registrationStateMachine.isActive) {
+                        autoListenAfterTts = false
+                        val now = SystemClock.elapsedRealtime()
+                        registrationStateMachine.markPromptSpoken(now)
+                        if (_uiState.value.hasMicPermission) {
+                            scheduleRegistrationSilenceTimeout()
+                            Log.d(
+                                FACE_TAG,
+                                "Prompt finished speaking -> auto-starting voice recognizer for ${registrationStateMachine.stage.label}"
+                            )
+                            speech.startListening(_uiState.value.language, interactive = true)
+                        } else {
+                            scheduleRegistrationSilenceTimeout(extraGraceMs = 10_000L)
+                            Log.w(
+                                FACE_TAG,
+                                "Prompt finished speaking in ${registrationStateMachine.stage.label} without RECORD_AUDIO -> requesting mic permission"
+                            )
+                            _uiState.update { it.copy(micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1) }
+                        }
+                    } else if (pendingVoiceDelete != null && _uiState.value.hasMicPermission) {
+                        Log.d(FACE_TAG, "Delete prompt finished speaking -> auto-starting voice recognizer")
+                        speech.startListening(_uiState.value.language, interactive = true)
                     } else {
-                        scheduleRegistrationSilenceTimeout(extraGraceMs = 10_000L)
-                        Log.w(
-                            FACE_TAG,
-                            "Prompt finished speaking in ${registrationStateMachine.stage.label} without RECORD_AUDIO -> requesting mic permission"
-                        )
-                        _uiState.update { it.copy(micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1) }
+                        syncContinuousListening(delayMs = 200L)
                     }
+                } else {
+                    cancelPendingContinuousRetry()
                 }
             }
 
             override fun onListeningChanged(listening: Boolean) {
                 _uiState.update { it.copy(isListening = listening) }
+            }
+
+            override fun onPassiveStandbyChanged(passiveStandby: Boolean) {
+                _uiState.update { it.copy(isPassiveVoiceStandby = passiveStandby) }
             }
 
             override fun onRecognizerStateChanged(
@@ -506,11 +562,65 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             override fun onTranscript(text: String) = handleTranscript(text)
 
             override fun onTranscriptCandidates(candidates: List<String>) {
-                handleTranscriptCandidates(candidates)
+                handleTranscriptCandidates(candidates, fromInteractiveSession = true)
+            }
+
+            override fun onTranscriptCandidates(
+                candidates: List<String>,
+                fromInteractiveSession: Boolean
+            ) {
+                handleTranscriptCandidates(candidates, fromInteractiveSession)
             }
 
             override fun onVoiceError(errorCode: Int, errorName: String) {
-                handleVoiceError(errorCode, errorName)
+                handleVoiceError(errorCode, errorName, fromInteractiveSession = true)
+            }
+
+            override fun onVoiceError(
+                errorCode: Int,
+                errorName: String,
+                fromInteractiveSession: Boolean
+            ) {
+                handleVoiceError(errorCode, errorName, fromInteractiveSession)
+            }
+
+            override fun onListeningSessionFinished(wasInteractive: Boolean, errorCode: Int?) {
+                when (errorCode) {
+                    SpeechController.ERROR_RECOGNIZER_UNAVAILABLE -> {
+                        continuousRecognizerUnavailable = true
+                        cancelPendingContinuousRetry()
+                        return
+                    }
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                        cancelPendingContinuousRetry()
+                        return
+                    }
+                    null,
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        continuousErrorStreak = 0
+                    }
+                    else -> {
+                        continuousErrorStreak = (continuousErrorStreak + 1).coerceAtMost(5)
+                    }
+                }
+                val retryDelay = when {
+                    continuousErrorStreak > 0 -> when (continuousErrorStreak) {
+                        1 -> 600L
+                        2 -> 1200L
+                        3 -> 2500L
+                        else -> 5000L
+                    }
+                    errorCode == null -> 350L
+                    else -> 200L
+                }
+                if (!autoListenAfterTts &&
+                    !registrationStateMachine.isActive &&
+                    pendingVoiceDelete == null &&
+                    !speech.hasActiveOrPendingSpeech()
+                ) {
+                    syncContinuousListening(delayMs = retryDelay)
+                }
             }
         })
 
@@ -592,12 +702,22 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         } else if (granted && changed && _uiState.value.modelReady) {
             speak(PhraseBook.ready)
         }
+        syncContinuousListening()
+    }
+
+    fun onHostResume() {
+        isHostPaused = false
+        continuousRecognizerUnavailable = false
+        continuousErrorStreak = 0
+        syncContinuousListening(delayMs = 250L)
     }
 
     fun onHostPause() {
+        isHostPaused = true
+        cancelPendingContinuousRetry()
         autoListenAfterTts = false
         registrationTimeoutJob?.cancel()
-        if (_uiState.value.isListening) {
+        if (_uiState.value.isListening || _uiState.value.isPassiveVoiceStandby) {
             speech.stopListening()
         }
         if (_uiState.value.isExplainingScene || sceneExplainJob?.isActive == true) {
@@ -667,7 +787,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
         if (!granted && announceIfDenied) {
             Log.w(SpeechController.VOICE_TAG, "RECORD_AUDIO permission denied by user")
+            cancelPendingContinuousRetry()
             speak(PhraseBook.micPermission, repeatable = false)
+        } else if (granted) {
+            continuousErrorStreak = 0
+            continuousRecognizerUnavailable = false
+            syncContinuousListening(delayMs = 200L)
         }
     }
 
@@ -692,20 +817,22 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             FACE_TAG,
             "Mic permission granted during registration -> starting recognizer for ${registrationStateMachine.stage.label}"
         )
-        speech.startListening(state.language)
+        speech.startListening(state.language, interactive = true)
     }
 
     internal fun handleVoiceError(
         errorCode: Int,
-        errorName: String = SpeechController.errorCodeToName(errorCode)
+        errorName: String = SpeechController.errorCodeToName(errorCode),
+        fromInteractiveSession: Boolean = true
     ) {
         Log.w(
             SpeechController.VOICE_TAG,
-            "ViewModel received voice error: $errorName (regActive=${registrationStateMachine.isActive}, stage=${registrationStateMachine.stage})"
+            "ViewModel received voice error: $errorName (interactive=$fromInteractiveSession, regActive=${registrationStateMachine.isActive}, stage=${registrationStateMachine.stage})"
         )
         _uiState.update { it.copy(lastVoiceErrorText = errorName) }
 
         if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            cancelPendingContinuousRetry()
             _uiState.update {
                 it.copy(
                     hasMicPermission = false,
@@ -737,6 +864,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             autoListenAfterTts = true
             speak(retryPrompt, flush = true, repeatable = false)
             vibrate(critical = false)
+            return
+        }
+
+        if (!fromInteractiveSession) {
+            // Do not speak repetitive error noises when continuous passive standby hits transient noise.
             return
         }
 
@@ -821,25 +953,30 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
         val alert = snapshot.alert ?: return
         if (!state.autoAlerts) return
+        // During an active Known People registration conversation (including pending TTS prompt
+        // auto-listen), never flush TTS or kill the microphone over a PERSON alert (registration
+        // subjects are naturally close to the camera). Non-person VERY_CLOSE obstacles still vibrate.
+        if (registrationStateMachine.isActive || autoListenAfterTts) {
+            if (alert.distance == DistanceBand.VERY_CLOSE && alert.kind != ObjectKind.PERSON) {
+                vibrate(critical = true)
+            }
+            return
+        }
         // When Known People is enabled, let the dedicated face pipeline handle non-urgent
         // PERSON detections instead of immediately speaking generic "person" from the object detector.
-        // Urgent VERY_CLOSE collision warnings are never suppressed.
+        // Urgent VERY_CLOSE collision warnings outside active registration are still spoken.
         if (
             state.knownPeopleEnabled &&
             alert.kind == ObjectKind.PERSON &&
             alert.distance != DistanceBand.VERY_CLOSE &&
-            (registrationStateMachine.isActive ||
-                facePipelineJob?.isActive == true ||
+            (facePipelineJob?.isActive == true ||
                 (lastFaceHandledAtMs > 0L && now - lastFaceHandledAtMs < 4_000L))
         ) {
             Log.d(FACE_TAG, "Suppressing generic PERSON alert while face pipeline handles person")
             return
         }
-        // Never flush-interrupt an active registration question or microphone session with
-        // non-urgent background object alerts (e.g. chairs or bottles).
-        if ((registrationStateMachine.isActive || autoListenAfterTts || state.isListening) &&
-            alert.distance != DistanceBand.VERY_CLOSE
-        ) {
+        // Never flush-interrupt an active voice input session with non-urgent object alerts.
+        if (state.isListening && alert.distance != DistanceBand.VERY_CLOSE) {
             return
         }
         if (state.isListening) {
@@ -1067,7 +1204,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 if (!_uiState.value.ttsAvailable && transition.shouldStartListening) {
                     autoListenAfterTts = false
                     if (_uiState.value.hasMicPermission) {
-                        speech.startListening(_uiState.value.language)
+                        speech.startListening(_uiState.value.language, interactive = true)
                     } else {
                         _uiState.update { it.copy(micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1) }
                     }
@@ -1391,6 +1528,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         sceneMemoryThermalText = afterDiag.toCompactSummary()
                     )
                 }
+                if (!speech.hasActiveOrPendingSpeech()) {
+                    syncContinuousListening(delayMs = 300L)
+                }
             }
         }
     }
@@ -1485,7 +1625,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             FakeFaceEmbedder()
         } else {
             Log.i(FACE_TAG, "Switched to production MediaPipeFaceEmbedder.createOrFallback")
-            MediaPipeFaceEmbedder.createOrFallback(getApplication())
+            MediaPipeFaceEmbedder.createOrFallback(getApplication(), _uiState.value.faceModelChoice)
         }
         _uiState.update {
             it.copy(
@@ -1493,6 +1633,164 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 faceEmbedderAvailable = faceEmbedder.isAvailable,
                 faceEmbedderDescription = faceEmbedder.modelDescription
             )
+        }
+        refreshFaceModelStatus()
+    }
+
+    fun setContinuousVoiceListening(enabled: Boolean, announce: Boolean = true) {
+        prefs.edit().putBoolean(KEY_CONTINUOUS_VOICE, enabled).apply()
+        continuousErrorStreak = 0
+        continuousRecognizerUnavailable = false
+        _uiState.update { it.copy(continuousVoiceListening = enabled) }
+        if (!enabled) {
+            cancelPendingContinuousRetry()
+            if (_uiState.value.isPassiveVoiceStandby) {
+                speech.stopListening()
+            }
+        } else {
+            syncContinuousListening(delayMs = 200L)
+        }
+        if (announce) {
+            val lang = _uiState.value.spokenLanguage
+            _uiState.update {
+                it.copy(
+                    lastMessage = if (enabled) {
+                        PhraseBook.passiveListeningBadge.forLanguage(lang)
+                    } else {
+                        PhraseBook.ready.forLanguage(lang)
+                    }
+                )
+            }
+        }
+    }
+
+    fun setFaceModelChoice(choice: FaceModelChoice) {
+        if (choice == _uiState.value.faceModelChoice) return
+        prefs.edit().putString(KEY_FACE_MODEL_CHOICE, choice.id).apply()
+        faceModelStore.preferredChoice = choice
+        _uiState.update { it.copy(faceModelChoice = choice) }
+        reloadFaceEmbedder(choice)
+    }
+
+    fun grantFaceModelDownloadConsent() {
+        prefs.edit().putBoolean(KEY_FACE_MODEL_CONSENT, true).apply()
+        _uiState.update { it.copy(faceModelConsentGranted = true) }
+        speak(PhraseBook.faceModelConsentNotice)
+    }
+
+    fun deleteInstalledFaceModel() {
+        if (_uiState.value.faceModelImporting) return
+        try {
+            faceEmbedder.close()
+        } catch (_: Throwable) {
+        }
+        faceModelStore.deleteInstalledModels()
+        reloadFaceEmbedder(_uiState.value.faceModelChoice)
+        speak(PhraseBook.faceModelDeletedConfirmation, flush = true, repeatable = false)
+    }
+
+    fun refreshFaceModelStatus() {
+        val selectedChoice = _uiState.value.faceModelChoice
+        val resolvedFile = faceModelStore.resolveInstalledModelFile(selectedChoice)
+        val installed = faceEmbedder.isAvailable || resolvedFile != null
+        val lang = _uiState.value.spokenLanguage
+        val pathSummary = resolvedFile?.let { file ->
+            val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
+            "${file.name} (${sizeMb} MB) · ${file.absolutePath}"
+        } ?: faceModelStore.searchedPathsDescription(selectedChoice)
+        _uiState.update {
+            it.copy(
+                faceModelInstalled = installed,
+                faceEmbedderAvailable = faceEmbedder.isAvailable,
+                faceEmbedderDescription = faceEmbedder.modelDescription,
+                faceModelStatusText = if (faceEmbedder.isAvailable) {
+                    "${PhraseBook.faceModelInstalledReady.forLanguage(lang)} (${faceEmbedder.modelDescription})"
+                } else {
+                    PhraseBook.faceModelNotInstalledLabel.forLanguage(lang)
+                },
+                faceModelSideloadPath = pathSummary
+            )
+        }
+    }
+
+    private fun reloadFaceEmbedder(choice: FaceModelChoice = _uiState.value.faceModelChoice) {
+        if (_uiState.value.usingTestFakeEmbedder) {
+            refreshFaceModelStatus()
+            return
+        }
+        try {
+            faceEmbedder.close()
+        } catch (_: Throwable) {
+        }
+        faceEmbedder = MediaPipeFaceEmbedder.createOrFallback(getApplication(), choice)
+        lastMissingEmbedderAnnouncedAtMs = 0L
+        refreshFaceModelStatus()
+    }
+
+    fun importFaceModelFromUri(uri: Uri) {
+        if (_uiState.value.faceModelImporting) return
+        val lang = _uiState.value.spokenLanguage
+        val currentChoice = _uiState.value.faceModelChoice
+        _uiState.update {
+            it.copy(
+                faceModelImporting = true,
+                faceModelStatusText = PhraseBook.faceModelImporting.forLanguage(lang)
+            )
+        }
+        speak(PhraseBook.faceModelImporting)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = faceModelStore.importFromUri(
+                uri = uri,
+                targetChoice = currentChoice,
+                onProgress = { copiedBytes ->
+                    val mbCopied = copiedBytes / (1024L * 1024L)
+                    val progressText = if (mbCopied > 0L) {
+                        "${PhraseBook.faceModelImporting.forLanguage(lang)} ($mbCopied MB)"
+                    } else {
+                        PhraseBook.faceModelImporting.forLanguage(lang)
+                    }
+                    _uiState.update { state -> state.copy(faceModelStatusText = progressText) }
+                }
+            )
+            withContext(Dispatchers.Main) {
+                val importedFile = result.getOrNull()
+                if (importedFile != null) {
+                    val matchedChoice = FaceModelChoice.fromFilename(importedFile.name) ?: currentChoice
+                    prefs.edit().putString(KEY_FACE_MODEL_CHOICE, matchedChoice.id).apply()
+                    faceModelStore.preferredChoice = matchedChoice
+                    if (_uiState.value.usingTestFakeEmbedder) {
+                        _uiState.update { it.copy(usingTestFakeEmbedder = false) }
+                    }
+                    reloadFaceEmbedder(matchedChoice)
+                    _uiState.update {
+                        it.copy(
+                            faceModelImporting = false,
+                            faceModelChoice = matchedChoice,
+                            faceModelInstalled = faceEmbedder.isAvailable
+                        )
+                    }
+                    if (faceEmbedder.isAvailable) {
+                        speak(PhraseBook.faceModelInstalledReady)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                faceModelStatusText = PhraseBook.faceModelImportFailed.forLanguage(it.spokenLanguage)
+                            )
+                        }
+                        speak(PhraseBook.faceModelImportFailed)
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            faceModelImporting = false,
+                            faceModelInstalled = faceEmbedder.isAvailable,
+                            faceModelStatusText = PhraseBook.faceModelImportFailed.forLanguage(it.spokenLanguage)
+                        )
+                    }
+                    speak(PhraseBook.faceModelImportFailed)
+                }
+            }
         }
     }
 
@@ -1617,8 +1915,54 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             speech.stopListening()
             return
         }
+        cancelPendingContinuousRetry()
         Log.d(SpeechController.VOICE_TAG, "Push-to-talk triggered (lang=${state.language.tag})")
-        speech.startListening(state.language)
+        speech.startListening(state.language, interactive = true)
+    }
+
+    private fun cancelPendingContinuousRetry() {
+        continuousRetryRunnable?.let { voiceLoopHandler.removeCallbacks(it) }
+        continuousRetryRunnable = null
+    }
+
+    private fun shouldRunContinuousListening(): Boolean {
+        val state = _uiState.value
+        if (!state.continuousVoiceListening) return false
+        if (!state.hasMicPermission || isHostPaused || continuousRecognizerUnavailable) return false
+        if (state.isSpeaking || speech.hasActiveOrPendingSpeech()) return false
+        if (state.isListening || state.isPassiveVoiceStandby || speech.isActivelyListening()) return false
+        if (autoListenAfterTts || registrationStateMachine.isActive || pendingVoiceDelete != null) return false
+        if (state.isExplainingScene || state.isReadingText || state.benchmarkRunning || state.selfTestRunning) return false
+        val onVoiceEligibleScreen = when (state.screen) {
+            Screen.MAIN -> state.cameraPermission
+            Screen.VOICE_DEBUG,
+            Screen.FACE_DEBUG -> true
+            else -> false
+        }
+        return onVoiceEligibleScreen
+    }
+
+    private fun syncContinuousListening(delayMs: Long = 150L) {
+        cancelPendingContinuousRetry()
+        if (!shouldRunContinuousListening()) {
+            if (_uiState.value.isPassiveVoiceStandby &&
+                !_uiState.value.continuousVoiceListening
+            ) {
+                speech.stopListening()
+            }
+            return
+        }
+        val action = Runnable {
+            continuousRetryRunnable = null
+            if (!shouldRunContinuousListening()) return@Runnable
+            speech.startListening(_uiState.value.language, interactive = false)
+        }
+        continuousRetryRunnable = action
+        if (delayMs <= 0L) {
+            action.run()
+        } else {
+            voiceLoopHandler.postDelayed(action, delayMs)
+        }
     }
 
     fun readText() {
@@ -1708,6 +2052,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     snapshot.recycle()
                 }
                 _uiState.update { it.copy(isReadingText = false) }
+                if (!speech.hasActiveOrPendingSpeech()) {
+                    syncContinuousListening(delayMs = 300L)
+                }
             }
         }
     }
@@ -1912,19 +2259,25 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     internal fun handleTranscript(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        handleTranscriptCandidates(listOf(trimmed))
+        handleTranscriptCandidates(listOf(trimmed), fromInteractiveSession = true)
     }
 
-    internal fun handleTranscriptCandidates(candidates: List<String>) {
+    internal fun handleTranscriptCandidates(
+        candidates: List<String>,
+        fromInteractiveSession: Boolean = true
+    ) {
         val now = SystemClock.elapsedRealtime()
         val cleaned = candidates.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleaned.isEmpty()) return
+        if (cleaned.isEmpty()) {
+            syncContinuousListening()
+            return
+        }
 
         val primaryText = cleaned.first()
         val matchedCommand = VoiceCommandMatcher.matchBest(cleaned)
         Log.d(
             SpeechController.VOICE_TAG,
-            "Recognized='$primaryText' (candidates=$cleaned) -> command=${matchedCommand.debugLabel}"
+            "Recognized='$primaryText' (interactive=$fromInteractiveSession, candidates=$cleaned) -> command=${matchedCommand.debugLabel}"
         )
         _uiState.update {
             it.copy(
@@ -2067,19 +2420,30 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
         // 5. Handle standalone Yes / No when no prompt is active.
         if (matchedCommand is VoiceCommand.Yes) {
-            repeatLastSpoken()
+            if (fromInteractiveSession) {
+                repeatLastSpoken()
+            } else {
+                syncContinuousListening()
+            }
             return
         }
         if (matchedCommand is VoiceCommand.No) {
             if (_uiState.value.isExplainingScene) {
                 cancelSceneExplanation()
-            } else {
+            } else if (fromInteractiveSession) {
                 speak(PhraseBook.sceneCancelled, repeatable = false)
+            } else {
+                syncContinuousListening()
             }
             return
         }
 
-        speak(PhraseBook.notUnderstood, repeatable = false)
+        if (fromInteractiveSession) {
+            speak(PhraseBook.notUnderstood, repeatable = false)
+        } else {
+            // Passive background standby ignores unrecognized background speech silently.
+            syncContinuousListening()
+        }
     }
 
     fun setDetectorModel(choice: DetectorModelChoice, announce: Boolean = true) {
@@ -2179,6 +2543,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isReadingText = false) }
         }
         speech.stopSpeaking()
+        syncContinuousListening(delayMs = 500L)
     }
 
     fun openVoiceDebug() {
@@ -2192,14 +2557,17 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 onDeviceRecognitionAvailable = availability.onDeviceRecognitionAvailable
             )
         }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun closeVoiceDebug() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun openFaceDebug() {
         tracker.clear()
+        refreshFaceModelStatus()
         syncFaceDebugState()
         _uiState.update {
             it.copy(
@@ -2207,13 +2575,17 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 cameraReady = false
             )
         }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun closeFaceDebug() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun openSceneDebug() {
+        cancelPendingContinuousRetry()
+        if (_uiState.value.isPassiveVoiceStandby) speech.stopListening()
         tracker.clear()
         refreshSceneModelStatus()
         val diag = SceneDiagnosticsCollector.collect(getApplication())
@@ -2229,6 +2601,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeSceneDebug() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -2298,15 +2671,20 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         } else {
             speak(PhraseBook.modelLoading)
         }
+        syncContinuousListening()
     }
 
     fun openSettings() {
+        cancelPendingContinuousRetry()
+        if (_uiState.value.isPassiveVoiceStandby) speech.stopListening()
         tracker.clear()
+        refreshFaceModelStatus()
         _uiState.update { it.copy(screen = Screen.SETTINGS, cameraReady = false) }
     }
 
     fun closeSettings() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun setFrameSource(source: FrameSource) {
@@ -2327,6 +2705,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun openDebugEvaluation(customFolderPath: String? = null) {
         if (!BuildConfig.DEBUG) return
+        cancelPendingContinuousRetry()
+        if (_uiState.value.isPassiveVoiceStandby) speech.stopListening()
         tracker.clear()
         val path = customFolderPath?.takeIf { it.isNotBlank() }
             ?: defaultEvalDirectory().absolutePath
@@ -2342,6 +2722,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeDebugEvaluation() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
+        syncContinuousListening(delayMs = 200L)
     }
 
     fun runDebugEvaluation(folderOverride: File? = null) {
@@ -2925,6 +3306,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        cancelPendingContinuousRetry()
         try {
             benchmarkStopRequested = true
             selfTestJob?.cancel()

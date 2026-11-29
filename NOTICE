@@ -26,7 +26,7 @@ This product includes software and model weights developed by third parties:
    (229,746 bytes) has SHA-256:
    b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f
 
-4. Google AI Edge LiteRT-LM Android SDK (com.google.ai.edge.litertlm:litertlm-android:0.16.1)
+4. Google AI Edge LiteRT-LM Android SDK (com.google.ai.edge.litertlm:litertlm-android:0.19.1)
    Copyright 2025-2026 Google LLC
    Licensed under the Apache License, Version 2.0.
    https://github.com/google-ai-edge/LiteRT-LM

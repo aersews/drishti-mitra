@@ -370,4 +370,242 @@ class SceneExplanationTest {
         assertFalse(vm.cameraAnalyzer.isPaused)
         assertEquals(SceneStage.CANCELLED, vm.uiState.value.sceneCurrentStage)
     }
+
+    @Test
+    fun officialLiteRtLmRunnerFallsBackAndClearsCacheWhenCreateConversationFails() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val tempRoot = File(context.cacheDir, "vlm_fallback_test_${System.nanoTime()}").apply { mkdirs() }
+            val modelFile = File(tempRoot, "SmolVLM2-500M.litertlm").apply {
+                writeBytes(ByteArray(128) { 0x11 })
+            }
+            val isolatedCacheDir = File(File(tempRoot, "litertlm_vlm_cache"), "SmolVLM2-500M")
+            var attemptCounter = 0
+            val closedEngines = mutableListOf<Int>()
+            val configsSeen = mutableListOf<org.drishtimitra.app.vision.LmEngineConfigSpec>()
+
+            val fakeFactory = object : org.drishtimitra.app.vision.LmSessionFactory {
+                override fun createEngine(config: org.drishtimitra.app.vision.LmEngineConfigSpec): org.drishtimitra.app.vision.LmEngineSession {
+                    val idx = attemptCounter++
+                    configsSeen += config
+                    return object : org.drishtimitra.app.vision.LmEngineSession {
+                        private var initialized = false
+                        override fun initialize() {
+                            initialized = true
+                            // Simulate LiteRT-LM writing a compiled cache artifact that may break createConversation
+                            if (idx == 0) {
+                                isolatedCacheDir.mkdirs()
+                                File(isolatedCacheDir, "corrupt.xnnpack_cache").writeText("bad-cache")
+                            }
+                        }
+
+                        override fun isInitialized(): Boolean = initialized
+
+                        override fun createConversation(
+                            config: org.drishtimitra.app.vision.LmSamplerSpec
+                        ): org.drishtimitra.app.vision.LmConversationSession {
+                            if (idx == 0) {
+                                throw IllegalStateException(
+                                    "Failed to create conversation: INTERNAL: ERROR: " +
+                                        "[third_party/odml/litert_lm/runtime/executor/vision_litert_compiled_model_executor]"
+                                )
+                            }
+                            return object : org.drishtimitra.app.vision.LmConversationSession {
+                                override suspend fun sendMultimodal(
+                                    imagePngBytes: ByteArray,
+                                    prompt: String,
+                                    onTokenChunk: (String) -> Unit
+                                ) {
+                                    onTokenChunk("Fallback works.")
+                                }
+                                override fun cancelProcess() = Unit
+                                override fun close() = Unit
+                            }
+                        }
+
+                        override fun close() {
+                            initialized = false
+                            closedEngines += idx
+                        }
+                    }
+                }
+            }
+
+            val runner = org.drishtimitra.app.vision.OfficialLiteRtLmRunner(
+                cacheDir = tempRoot,
+                context = context,
+                sessionFactory = fakeFactory
+            )
+
+            // Wait for createConversation failure on candidate 0 -> cache wiped -> candidate 1 succeeds
+            val chunks = mutableListOf<String>()
+            runner.streamMultimodalPrompt(
+                modelFile = modelFile,
+                imagePngBytes = byteArrayOf(1, 2, 3),
+                prompt = "Describe",
+                onTokenChunk = { chunks += it }
+            )
+
+            assertEquals(listOf("Fallback works."), chunks)
+            assertEquals(2, attemptCounter)
+            assertTrue("First engine must be closed on createConversation failure", closedEngines.contains(0))
+            assertFalse(
+                "Corrupt cache artifact from candidate 0 must be deleted before candidate 1",
+                File(isolatedCacheDir, "corrupt.xnnpack_cache").exists()
+            )
+            assertEquals(org.drishtimitra.app.vision.LmBackendKind.CPU, configsSeen[1].visionBackend)
+
+            runner.close()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun officialLiteRtLmRunnerThrowsSceneModelLoadExceptionWhenAllCreateConversationCandidatesFail() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val tempRoot = File(context.cacheDir, "vlm_all_fail_test_${System.nanoTime()}").apply { mkdirs() }
+            val modelFile = File(tempRoot, "SmolVLM2-500M.litertlm").apply {
+                writeBytes(ByteArray(128) { 0x11 })
+            }
+            var enginesCreated = 0
+            var enginesClosed = 0
+
+            val failingFactory = object : org.drishtimitra.app.vision.LmSessionFactory {
+                override fun createEngine(config: org.drishtimitra.app.vision.LmEngineConfigSpec): org.drishtimitra.app.vision.LmEngineSession {
+                    enginesCreated++
+                    return object : org.drishtimitra.app.vision.LmEngineSession {
+                        private var initialized = false
+                        override fun initialize() {
+                            initialized = true
+                        }
+                        override fun isInitialized(): Boolean = initialized
+                        override fun createConversation(
+                            config: org.drishtimitra.app.vision.LmSamplerSpec
+                        ): org.drishtimitra.app.vision.LmConversationSession {
+                            throw IllegalStateException("vision_litert_compiled_model_executor failure")
+                        }
+                        override fun close() {
+                            initialized = false
+                            enginesClosed++
+                        }
+                    }
+                }
+            }
+
+            val runner = org.drishtimitra.app.vision.OfficialLiteRtLmRunner(
+                cacheDir = tempRoot,
+                context = context,
+                sessionFactory = failingFactory
+            )
+
+            var caught: SceneModelLoadException? = null
+            try {
+                runner.streamMultimodalPrompt(
+                    modelFile = modelFile,
+                    imagePngBytes = byteArrayOf(1, 2, 3),
+                    prompt = "Describe",
+                    onTokenChunk = {}
+                )
+            } catch (e: SceneModelLoadException) {
+                caught = e
+            }
+
+            assertNotNull("Exhausting all createConversation candidates must throw SceneModelLoadException", caught)
+            assertTrue(caught!!.message!!.contains("vision_litert_compiled_model_executor"))
+            assertTrue("All created engines must be closed after failure", enginesClosed >= enginesCreated && enginesCreated > 1)
+
+            runner.close()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun officialLiteRtLmRunnerAlwaysConfiguresVisionBackendAndRecoversFromPreTokenVisionExecutorError() {
+        runBlocking {
+            val candidates = org.drishtimitra.app.vision.OfficialLiteRtLmRunner.buildCandidateConfigs()
+            assertTrue(candidates.isNotEmpty())
+            for (candidate in candidates) {
+                val cfg = candidate.configBuilder("/tmp/model.litertlm", "/tmp/cache")
+                assertNotNull(
+                    "Candidate '${candidate.description}' must always configure a non-null visionBackend",
+                    cfg.visionBackend
+                )
+                assertEquals(
+                    "Candidate '${candidate.description}' must enable maxNumImages=1",
+                    1,
+                    cfg.maxNumImages
+                )
+            }
+
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val tempRoot = File(context.cacheDir, "vlm_pretoken_fallback_${System.nanoTime()}").apply { mkdirs() }
+            val modelFile = File(tempRoot, "SmolVLM2-500M.litertlm").apply {
+                writeBytes(ByteArray(128) { 0x11 })
+            }
+            var attemptCounter = 0
+            val closedEngines = mutableListOf<Int>()
+
+            val fakeFactory = object : org.drishtimitra.app.vision.LmSessionFactory {
+                override fun createEngine(config: org.drishtimitra.app.vision.LmEngineConfigSpec): org.drishtimitra.app.vision.LmEngineSession {
+                    val idx = attemptCounter++
+                    return object : org.drishtimitra.app.vision.LmEngineSession {
+                        private var initialized = false
+                        override fun initialize() {
+                            initialized = true
+                        }
+                        override fun isInitialized(): Boolean = initialized
+                        override fun createConversation(
+                            config: org.drishtimitra.app.vision.LmSamplerSpec
+                        ): org.drishtimitra.app.vision.LmConversationSession {
+                            return object : org.drishtimitra.app.vision.LmConversationSession {
+                                override suspend fun sendMultimodal(
+                                    imagePngBytes: ByteArray,
+                                    prompt: String,
+                                    onTokenChunk: (String) -> Unit
+                                ) {
+                                    if (idx == 0) {
+                                        throw IllegalArgumentException(
+                                            "Status Code: 3. Message: Vision executor should not be null, please TryLoadingVisionExecutor() first."
+                                        )
+                                    }
+                                    onTokenChunk("Recovered with next vision backend.")
+                                }
+                                override fun cancelProcess() = Unit
+                                override fun close() = Unit
+                            }
+                        }
+                        override fun close() {
+                            initialized = false
+                            closedEngines += idx
+                        }
+                    }
+                }
+            }
+
+            val runner = org.drishtimitra.app.vision.OfficialLiteRtLmRunner(
+                cacheDir = tempRoot,
+                context = context,
+                sessionFactory = fakeFactory
+            )
+            // First load engine via ensureModelLoaded (like LiteRtSceneExplainer does)
+            runner.ensureModelLoaded(modelFile)
+            val chunks = mutableListOf<String>()
+            runner.streamMultimodalPrompt(
+                modelFile = modelFile,
+                imagePngBytes = byteArrayOf(1, 2, 3),
+                prompt = "Describe",
+                onTokenChunk = { chunks += it }
+            )
+
+            assertEquals(listOf("Recovered with next vision backend."), chunks)
+            assertEquals(2, attemptCounter)
+            assertTrue(closedEngines.contains(0))
+
+            runner.close()
+            tempRoot.deleteRecursively()
+        }
+    }
 }
+
+

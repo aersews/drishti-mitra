@@ -134,6 +134,7 @@ fun DrishtiApp(
         )
     }
     var requestedCamera by remember { mutableStateOf(false) }
+    var requestedMic by remember { mutableStateOf(false) }
     var pendingVoice by remember { mutableStateOf(false) }
 
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -167,6 +168,14 @@ fun DrishtiApp(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.importSceneModelFromUri(uri)
+        }
+    }
+
+    val faceModelFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importFaceModelFromUri(uri)
         }
     }
 
@@ -234,6 +243,8 @@ fun DrishtiApp(
                     viewModel.setCameraPermission(camera)
                     viewModel.setMicPermission(mic)
                     viewModel.refreshSceneModelStatus()
+                    viewModel.refreshFaceModelStatus()
+                    viewModel.onHostResume()
                 }
                 Lifecycle.Event.ON_PAUSE -> viewModel.onHostPause()
                 Lifecycle.Event.ON_STOP -> viewModel.onHostStop()
@@ -281,6 +292,19 @@ fun DrishtiApp(
     LaunchedEffect(state.screen) {
         if (state.screen == Screen.MAIN && !hasCamera && !requestedCamera) {
             requestCamera()
+        }
+    }
+
+    LaunchedEffect(state.screen, hasCamera, hasMic, state.continuousVoiceListening) {
+        if (
+            state.screen == Screen.MAIN &&
+            hasCamera &&
+            !hasMic &&
+            !requestedMic &&
+            state.continuousVoiceListening
+        ) {
+            requestedMic = true
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -350,6 +374,9 @@ fun DrishtiApp(
             onSetSpeed = viewModel::setSpeed,
             onAutoAlerts = viewModel::setAutoAlerts,
             onVibration = viewModel::setVibration,
+            onContinuousVoiceListening = { enabled ->
+                viewModel.setContinuousVoiceListening(enabled, announce = true)
+            },
             onSetDetectorModel = { choice ->
                 viewModel.setDetectorModel(choice, announce = true)
             },
@@ -373,6 +400,18 @@ fun DrishtiApp(
                 viewModel.setKnownPeopleEnabled(enabled, announce = true)
             },
             onSetKnownPeopleThumbnails = viewModel::setKnownPeopleSaveThumbnails,
+            onGrantFaceModelConsent = viewModel::grantFaceModelDownloadConsent,
+            onSetFaceModelChoice = viewModel::setFaceModelChoice,
+            onDeleteFaceModel = viewModel::deleteInstalledFaceModel,
+            onOpenFaceModelBrowserDownload = {
+                openModelDownloadInBrowser(context, state.faceModelChoice.downloadUrl)
+            },
+            onSelectFaceModelFile = {
+                try {
+                    faceModelFilePickerLauncher.launch(arrayOf("*/*"))
+                } catch (_: Throwable) {
+                }
+            },
             onOpenCaregiverMode = viewModel::openCaregiverMode,
             onOpenVoiceDebug = viewModel::openVoiceDebug,
             onOpenFaceDebug = viewModel::openFaceDebug,
@@ -420,6 +459,7 @@ fun DrishtiApp(
                 viewModel.setKnownPeopleEnabled(!state.knownPeopleEnabled, announce = true)
             },
             onToggleTestFakeEmbedder = viewModel::toggleTestFakeEmbedder,
+            onOpenFaceModelSetup = viewModel::openSettings,
             onBack = viewModel::closeFaceDebug
         )
 

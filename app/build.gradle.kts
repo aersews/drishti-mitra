@@ -96,6 +96,26 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   }
 }
 
+// Pin Kotlin stdlib/reflect to match AGP 9.1.1's embedded Kotlin 2.2 compiler so
+// litertlm-android:0.19.1 (whose POM declares kotlin-reflect:2.4.0) compiles cleanly.
+configurations.configureEach {
+  resolutionStrategy.force(
+    "org.jetbrains.kotlin:kotlin-stdlib:2.2.21",
+    "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.21",
+    "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.21",
+    "org.jetbrains.kotlin:kotlin-reflect:2.2.21",
+    "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+    "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2",
+    "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2"
+  )
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    freeCompilerArgs.add("-Xskip-metadata-version-check")
+  }
+}
+
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)

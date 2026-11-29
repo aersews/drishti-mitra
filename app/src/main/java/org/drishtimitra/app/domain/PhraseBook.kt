@@ -552,14 +552,79 @@ object PhraseBook {
         en = "Save small thumbnails (64x64) for Caregiver Mode"
     )
 
+    val continuousListeningLabel = SpokenText(
+        hi = "ऐप खुलने पर लगातार सुनें (हैंड्स-फ़्री वॉइस)",
+        en = "Always-on hands-free voice listening while app is open"
+    )
+
+    val passiveListeningBadge = SpokenText(
+        hi = "हैंड्स-फ़्री सुनना चालू है",
+        en = "Hands-free voice standby active"
+    )
+
     val knownPeopleEmbedderPendingNotice = SpokenText(
-        hi = "चेहरा डिटेक्टर (BlazeFace Apache-2.0) तैयार है; कमर्शियल चेहरा एम्बेडिंग मॉडल लाइसेंस चयन लंबित है।",
-        en = "Face detector (BlazeFace Apache-2.0) is ready; commercial face-embedding model license selection is pending."
+        hi = "चेहरा डिटेक्टर तैयार है। सटीक पहचान के लिए नीचे FaceNet-512 (~90 MB, सर्वश्रेष्ठ) या MobileFaceNet (~5 MB) मॉडल डाउनलोड कर चुनें।",
+        en = "Face detector is ready. Download and select FaceNet-512 (~90 MB, best accuracy) or MobileFaceNet (~5 MB) below."
+    )
+
+    val faceModelSectionTitle = SpokenText(
+        hi = "चेहरा पहचान मॉडल (.tflite)",
+        en = "Face recognition model (.tflite)"
+    )
+
+    val faceModelConsentNotice = SpokenText(
+        hi = "ऐप बिना इंटरनेट अनुमति के काम करता है। चेहरा पहचानने के लिए आप अपने फ़ोन के ब्राउज़र से FaceNet-512 (सर्वश्रेष्ठ सटीकता) या MobileFaceNet एक बार डाउनलोड करके यहाँ फ़ाइल चुन सकते हैं। डेटा पूरी तरह इसी फ़ोन पर रहता है।",
+        en = "The app uses no internet permission. To recognize faces locally, you can download FaceNet-512 (best accuracy) or MobileFaceNet once in your phone browser and select the .tflite file here. Face data never leaves this phone."
+    )
+
+    val faceModelConsentButton = SpokenText(
+        hi = "मैं सहमत हूँ — चेहरा मॉडल डाउनलोड व सेटअप खोलें",
+        en = "I understand — unlock face model setup"
+    )
+
+    val faceModelDownloadBrowserButton = SpokenText(
+        hi = "1. ब्राउज़र में चेहरा मॉडल डाउनलोड करें",
+        en = "1. Download face model in browser"
+    )
+
+    val faceModelImportFileButton = SpokenText(
+        hi = "2. डाउनलोड की गई .tflite फ़ाइल चुनें",
+        en = "2. Select downloaded .tflite file"
+    )
+
+    val faceModelDeleteButton = SpokenText(
+        hi = "चेहरा मॉडल हटाएँ",
+        en = "Delete face model"
+    )
+
+    val faceModelNotInstalledLabel = SpokenText(
+        hi = "चेहरा मॉडल इंस्टॉल नहीं है (BlazeFace डिटेक्टर सक्रिय है)",
+        en = "No face recognition model installed yet (BlazeFace detector ready)"
+    )
+
+    val faceModelImporting = SpokenText(
+        hi = "चेहरा पहचान मॉडल इंपोर्ट हो रहा है...",
+        en = "Importing face recognition model..."
+    )
+
+    val faceModelInstalledReady = SpokenText(
+        hi = "चेहरा पहचान मॉडल तैयार है।",
+        en = "Face recognition model installed and ready."
+    )
+
+    val faceModelImportFailed = SpokenText(
+        hi = "चेहरा मॉडल इंपोर्ट नहीं हो सका। कृपया सही .tflite फ़ाइल चुनें।",
+        en = "Could not import face model. Please select a valid .tflite file."
+    )
+
+    val faceModelDeletedConfirmation = SpokenText(
+        hi = "चेहरा पहचान मॉडल हटा दिया गया है।",
+        en = "Face recognition model deleted."
     )
 
     val faceEmbeddingModelMissing = SpokenText(
-        hi = "चेहरा दिखा, लेकिन चेहरा पहचानने वाला एम्बेडिंग मॉडल उपलब्ध नहीं है।",
-        en = "Face detected, but the face embedding model is missing."
+        hi = "चेहरा दिखा, लेकिन चेहरा पहचानने का मॉडल इंस्टॉल नहीं है। कृपया सेटिंग्स में FaceNet-512 डाउनलोड कर जोड़ें।",
+        en = "Face detected, but no face recognition model is installed. Download and add FaceNet-512 in Settings."
     )
 
     val faceDebugButton = SpokenText(
