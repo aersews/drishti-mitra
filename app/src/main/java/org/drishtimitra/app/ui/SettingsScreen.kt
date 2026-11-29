@@ -63,7 +63,10 @@ fun SettingsScreen(
     onVibration: (Boolean) -> Unit,
     onReplayTutorial: () -> Unit,
     onOpenPhoneSettings: () -> Unit,
-    onOpenSpeechSettings: () -> Unit
+    onOpenSpeechSettings: () -> Unit,
+    onGrantSceneModelConsent: () -> Unit = {},
+    onOpenSceneModelBrowserDownload: () -> Unit = {},
+    onSelectSceneModelFile: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -185,6 +188,89 @@ fun SettingsScreen(
                     )
                 }
 
+                SectionCard(borderColor = if (state.sceneModelInstalled) Success else Amber) {
+                    Text(
+                        text = PhraseBook.sceneModelSectionTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.sceneModelInstalled) Success else Amber
+                    )
+                    Text(
+                        text = state.sceneModelStatusText.ifBlank {
+                            if (state.sceneModelInstalled) {
+                                PhraseBook.sceneModelInstalledReady.forLanguage(language)
+                            } else {
+                                PhraseBook.sceneModelNotInstalledLabel.forLanguage(language)
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.sceneModelInstalled) Success else TextPrimary,
+                        modifier = Modifier.testTag("settings_scene_model_status")
+                    )
+                    Text(
+                        text = PhraseBook.sceneModelConsentNotice.forLanguage(language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (!state.sceneModelConsentGranted && !state.sceneModelInstalled) {
+                        Button(
+                            onClick = onGrantSceneModelConsent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_scene_model_consent_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber,
+                                contentColor = OnAmber
+                            )
+                        ) {
+                            Text(
+                                text = PhraseBook.sceneModelConsentButton.forLanguage(language),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onOpenSceneModelBrowserDownload,
+                            enabled = !state.sceneModelImporting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_scene_model_download_browser_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(2.dp, Border),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                        ) {
+                            Text(PhraseBook.sceneModelDownloadBrowserButton.forLanguage(language))
+                        }
+                        Button(
+                            onClick = onSelectSceneModelFile,
+                            enabled = !state.sceneModelImporting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_scene_model_import_file_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber,
+                                contentColor = OnAmber
+                            )
+                        ) {
+                            Text(
+                                text = PhraseBook.sceneModelImportFileButton.forLanguage(language),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (state.sceneModelSideloadPath.isNotBlank()) {
+                        Text(
+                            text = "ADB / Sideload: ${state.sceneModelSideloadPath}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
                 SectionCard(borderColor = Danger) {
                     Text(
                         text = PhraseBook.safetyLimits.forLanguage(language),
@@ -205,7 +291,7 @@ fun SettingsScreen(
                         color = Info
                     )
                     Text(
-                        text = "EfficientDet-Lite2 int8 · COCO",
+                        text = "EfficientDet-Lite2 int8 · Gemma 4 E2B LiteRT-LM",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )

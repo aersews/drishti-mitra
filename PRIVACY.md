@@ -25,10 +25,26 @@ The app stores only local preferences on the phone:
 - speech speed;
 - whether automatic alerts are enabled;
 - whether vibration is enabled;
-- whether the introduction has been completed.
+- whether the introduction has been completed;
+- whether the user has enabled the optional one-time scene model setup in Settings.
 
-These preferences are not uploaded. The app declares no `INTERNET` permission.
-Android backup is disabled for the app.
+If the user chooses to install the optional on-device scene explanation model
+(`gemma-4-E2B-it.litertlm`, Apache-2.0), the `.litertlm` model file is stored
+locally in the app's private `files/models/` directory. Because Drishti Mitra
+declares **no `INTERNET` permission** in the main app, the user downloads the
+model file once using their phone's browser (or sideloads it via USB/ADB) after
+explicit consent in Settings, and selects the downloaded file via the Android
+system document picker (`ACTION_OPEN_DOCUMENT`), which grants one-file read
+access without requiring broad storage permissions.
+
+All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`)
+runs 100% locally on the device. Camera snapshots taken on long-press are
+copied in memory from the latest `FrameSource` analysis frame, passed to the
+local LiteRT-LM engine, and recycled immediately when the explanation finishes
+or is cancelled.
+
+These preferences and model weights are never uploaded. The app declares no
+`INTERNET` permission. Android backup is disabled for the app.
 
 ## System speech services
 

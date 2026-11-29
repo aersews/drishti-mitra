@@ -33,6 +33,17 @@ interface FrameSource : AutoCloseable {
 
     fun setFrameConsumer(consumer: ((VisionFrame) -> Unit)?)
     fun setErrorListener(listener: ((Throwable) -> Unit)?)
+
+    /**
+     * Returns an independent copied [Bitmap] snapshot of the latest oriented
+     * analysis frame, or null if no frame has arrived yet.
+     *
+     * Because the returned [Bitmap] is a copy, callers (such as on-demand scene
+     * explanation) can read, compress, and recycle it on a background thread
+     * without blocking the live camera pipeline or opening a second camera
+     * capture session.
+     */
+    fun snapshotLatestBitmap(): Bitmap?
 }
 
 /**
@@ -144,6 +155,8 @@ class PhoneCameraFrameSource(
 
     private val busy = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val snapshotLock = Any()
+    private var latestSnapshot: Bitmap? = null
     private var lastDispatchMs = 0L
     private var lastErrorAtMs = 0L
 
@@ -160,6 +173,37 @@ class PhoneCameraFrameSource(
 
     fun currentMinIntervalMs(): Long =
         if (stationaryMonitor.isStationary) stationaryIntervalMs else movingIntervalMs
+
+    override fun snapshotLatestBitmap(): Bitmap? = synchronized(snapshotLock) {
+        val current = latestSnapshot
+        if (current == null || current.isRecycled) {
+            null
+        } else {
+            current.copy(current.config ?: Bitmap.Config.ARGB_8888, false)
+        }
+    }
+
+    private fun recordSnapshot(oriented: Bitmap) {
+        if (oriented.isRecycled || oriented.width <= 0 || oriented.height <= 0) return
+        val copy = oriented.copy(oriented.config ?: Bitmap.Config.ARGB_8888, false) ?: return
+        synchronized(snapshotLock) {
+            val previous = latestSnapshot
+            latestSnapshot = copy
+            if (previous != null && previous !== copy && !previous.isRecycled) {
+                previous.recycle()
+            }
+        }
+    }
+
+    private fun clearSnapshot() {
+        synchronized(snapshotLock) {
+            val previous = latestSnapshot
+            latestSnapshot = null
+            if (previous != null && !previous.isRecycled) {
+                previous.recycle()
+            }
+        }
+    }
 
     override fun analyze(image: ImageProxy) {
         if (closed.get()) {
@@ -190,6 +234,7 @@ class PhoneCameraFrameSource(
         try {
             source = image.toBitmap()
             oriented = rotateToDisplay(source, image.imageInfo.rotationDegrees)
+            recordSnapshot(oriented)
             val stationary = stationaryMonitor.observe(oriented)
             activeConsumer(
                 VisionFrame(
@@ -216,7 +261,8 @@ class PhoneCameraFrameSource(
 
     /**
      * Allows unit tests or direct bitmap injectors to feed an already-decoded
-     * [Bitmap] through the same stationary monitor and consumer pipeline.
+     * [Bitmap] through the same stationary monitor, snapshot cache, and consumer
+     * pipeline.
      */
     fun deliverBitmap(
         bitmap: Bitmap,
@@ -226,7 +272,7 @@ class PhoneCameraFrameSource(
         depthSample: DepthSample? = null
     ): Boolean {
         if (closed.get()) return false
-        val activeConsumer = consumer ?: return false
+        val activeConsumer = consumer
         val requiredInterval = currentMinIntervalMs()
         if (lastDispatchMs != 0L && timestampMs - lastDispatchMs < requiredInterval) {
             return false
@@ -236,8 +282,9 @@ class PhoneCameraFrameSource(
         var oriented: Bitmap? = null
         return try {
             oriented = rotateToDisplay(bitmap, rotationDegrees)
+            recordSnapshot(oriented)
             val stationary = stationaryMonitor.observe(oriented)
-            activeConsumer(
+            activeConsumer?.invoke(
                 VisionFrame(
                     bitmap = oriented,
                     timestampMs = timestampMs,
@@ -262,6 +309,7 @@ class PhoneCameraFrameSource(
         consumer = null
         errorListener = null
         stationaryMonitor.reset()
+        clearSnapshot()
     }
 
     private fun rotateToDisplay(source: Bitmap, degrees: Int): Bitmap {
@@ -275,7 +323,7 @@ class PhoneCameraFrameSource(
  * Stub [FrameSource] for a future external spectacle camera (e.g., Wi-Fi or BLE
  * wearable camera).
  *
- * Phase 1 intentionally declares no network or Bluetooth permissions so the
+ * Phase 1/2 intentionally declares no network or Bluetooth permissions so the
  * main app remains strictly offline. Transport drivers in a future build or
  * flavor can push decoded frames via [pushRemoteFrame] without changing any
  * downstream vision or policy code.
@@ -305,6 +353,9 @@ class RemoteCameraFrameSource(
     @Volatile
     private var errorListener: ((Throwable) -> Unit)? = null
 
+    private val snapshotLock = Any()
+    private var latestSnapshot: Bitmap? = null
+
     override val isActive: Boolean
         get() = connectionState == ConnectionState.CONNECTED && consumer != null
 
@@ -316,14 +367,46 @@ class RemoteCameraFrameSource(
         this.errorListener = listener
     }
 
+    override fun snapshotLatestBitmap(): Bitmap? = synchronized(snapshotLock) {
+        val current = latestSnapshot
+        if (current == null || current.isRecycled) {
+            null
+        } else {
+            current.copy(current.config ?: Bitmap.Config.ARGB_8888, false)
+        }
+    }
+
+    private fun recordSnapshot(bitmap: Bitmap) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+        val copy = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false) ?: return
+        synchronized(snapshotLock) {
+            val previous = latestSnapshot
+            latestSnapshot = copy
+            if (previous != null && previous !== copy && !previous.isRecycled) {
+                previous.recycle()
+            }
+        }
+    }
+
+    private fun clearSnapshot() {
+        synchronized(snapshotLock) {
+            val previous = latestSnapshot
+            latestSnapshot = null
+            if (previous != null && !previous.isRecycled) {
+                previous.recycle()
+            }
+        }
+    }
+
     fun connectStub() {
-        // Stub only: no Wi-Fi/BLE transport is opened in Phase 1.
+        // Stub only: no Wi-Fi/BLE transport is opened in Phase 1/2.
         connectionState = ConnectionState.CONNECTED
     }
 
     fun disconnectStub() {
         connectionState = ConnectionState.DISCONNECTED
         stationaryMonitor.reset()
+        clearSnapshot()
     }
 
     fun pushRemoteFrame(
@@ -335,6 +418,7 @@ class RemoteCameraFrameSource(
         if (connectionState != ConnectionState.CONNECTED) return false
         val activeConsumer = consumer ?: return false
         return try {
+            recordSnapshot(bitmap)
             val stationary = stationaryMonitor.observe(bitmap)
             activeConsumer(
                 VisionFrame(

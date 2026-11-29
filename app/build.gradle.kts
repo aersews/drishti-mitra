@@ -120,6 +120,9 @@ dependencies {
   // On-device object detection. The model is bundled in app/src/main/assets.
   implementation("com.google.mediapipe:tasks-vision:0.10.35")
 
+  // On-device vision-language model runtime (LiteRT-LM Kotlin API).
+  implementation(libs.litertlm.android)
+
   testImplementation(platform(libs.androidx.compose.bom))
   testImplementation(libs.junit)
   testImplementation(libs.androidx.junit)

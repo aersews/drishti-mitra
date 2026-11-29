@@ -1,6 +1,9 @@
 package org.drishtimitra.app.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -28,28 +32,29 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import org.drishtimitra.app.domain.AppLanguage
 import org.drishtimitra.app.domain.PhraseBook
 import org.drishtimitra.app.ui.theme.Amber
 import org.drishtimitra.app.ui.theme.Danger
-import org.drishtimitra.app.ui.theme.Info
 import org.drishtimitra.app.ui.theme.Night
 import org.drishtimitra.app.ui.theme.OnAmber
 import org.drishtimitra.app.ui.theme.Success
 import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.vision.CameraAnalyzer
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(
     state: DrishtiUiState,
@@ -59,11 +64,14 @@ fun MainScreen(
     onSettings: () -> Unit,
     onCameraReady: () -> Unit,
     onCameraError: () -> Unit,
-    onRetryCamera: () -> Unit
+    onRetryCamera: () -> Unit,
+    onExplainScene: () -> Unit = {},
+    onCancelSceneExplanation: () -> Unit = {}
 ) {
     val language = state.spokenLanguage
     val haptics = LocalHapticFeedback.current
     var cameraKey by remember { mutableIntStateOf(0) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     val statusText = when {
         state.cameraError != null -> PhraseBook.cameraErrorStatus.forLanguage(language)
@@ -85,6 +93,8 @@ fun MainScreen(
         else -> PhraseBook.ready
     }
     val message = state.lastMessage.ifBlank { fallbackMessage.forLanguage(language) }
+    val longPressHint = PhraseBook.sceneLongPressHint.forLanguage(language)
+    val stopHint = PhraseBook.sceneStopButton.forLanguage(language)
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (state.cameraPermission && state.cameraError == null) {
@@ -100,7 +110,8 @@ fun MainScreen(
             AppBackground {}
         }
 
-        // Readability scrim. The camera preview is still visible for sighted helpers.
+        // Readability scrim + full-screen long-press / tap-to-cancel gesture layer.
+        // The camera preview is still visible for sighted helpers.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -112,6 +123,49 @@ fun MainScreen(
                         1f to Night.copy(alpha = 0.97f)
                     )
                 )
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = {
+                        if (state.isExplainingScene) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onCancelSceneExplanation()
+                        }
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onExplainScene()
+                    }
+                )
+                .semantics {
+                    onLongClick(label = longPressHint) {
+                        onExplainScene()
+                        true
+                    }
+                    if (state.isExplainingScene) {
+                        onClick(label = stopHint) {
+                            onCancelSceneExplanation()
+                            true
+                        }
+                    }
+                    customActions = buildList {
+                        add(
+                            CustomAccessibilityAction(label = longPressHint) {
+                                onExplainScene()
+                                true
+                            }
+                        )
+                        if (state.isExplainingScene) {
+                            add(
+                                CustomAccessibilityAction(label = stopHint) {
+                                    onCancelSceneExplanation()
+                                    true
+                                }
+                            )
+                        }
+                    }
+                }
+                .testTag("main_screen_touch_area")
         )
 
         Column(
@@ -172,12 +226,29 @@ fun MainScreen(
             Spacer(modifier = Modifier.size(12.dp))
 
             PrimaryActionButton(
-                title = PhraseBook.describeButton.forLanguage(language),
-                subtitle = PhraseBook.describeSubtitle.forLanguage(language),
-                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                title = if (state.isExplainingScene) {
+                    PhraseBook.sceneStopButton.forLanguage(language)
+                } else {
+                    PhraseBook.describeButton.forLanguage(language)
+                },
+                subtitle = if (state.isExplainingScene) {
+                    PhraseBook.sceneStopSubtitle.forLanguage(language)
+                } else {
+                    PhraseBook.describeSubtitle.forLanguage(language) +
+                        " · " + PhraseBook.sceneLongPressHint.forLanguage(language)
+                },
+                icon = if (state.isExplainingScene) {
+                    Icons.Default.Stop
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeUp
+                },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onDescribe()
+                    if (state.isExplainingScene) {
+                        onCancelSceneExplanation()
+                    } else {
+                        onDescribe()
+                    }
                 },
                 testTag = "describe_button"
             )

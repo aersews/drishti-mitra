@@ -2,12 +2,14 @@ package org.drishtimitra.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +32,10 @@ import org.drishtimitra.app.vision.DetectorEvaluator
 import org.drishtimitra.app.vision.DetectorFactory
 import org.drishtimitra.app.vision.EvaluationReport
 import org.drishtimitra.app.vision.FrameSource
+import org.drishtimitra.app.vision.LiteRtSceneExplainer
+import org.drishtimitra.app.vision.SceneExplainResult
+import org.drishtimitra.app.vision.SceneExplainer
+import org.drishtimitra.app.vision.SceneModelStore
 import java.io.File
 import kotlin.math.roundToLong
 
@@ -57,6 +63,12 @@ data class DrishtiUiState(
     val hindiAvailable: Boolean = true,
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
+    val isExplainingScene: Boolean = false,
+    val sceneModelInstalled: Boolean = false,
+    val sceneModelConsentGranted: Boolean = false,
+    val sceneModelImporting: Boolean = false,
+    val sceneModelStatusText: String = "",
+    val sceneModelSideloadPath: String = "",
     val lastMessage: String = "",
     val lastLatencyMs: Long = 0L,
     val debugEvalFolderPath: String = "",
@@ -74,12 +86,19 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_SPEED = "speed"
         private const val KEY_AUTO_ALERTS = "auto_alerts"
         private const val KEY_VIBRATION = "vibration"
+        private const val KEY_SCENE_MODEL_CONSENT = "scene_model_consent"
         const val DEFAULT_EVAL_DIR_NAME = "eval_dataset"
     }
 
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val tracker = AlertTracker()
     private val evaluator = DetectorEvaluator()
+    val sceneModelStore = SceneModelStore(application)
+
+    @Volatile
+    private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(application, sceneModelStore)
+
+    private var sceneExplainJob: Job? = null
 
     @Volatile
     private var detectorConfig: DetectorConfig = DetectorConfig()
@@ -100,6 +119,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private val initialSpeed = runCatching {
         SpeechSpeed.valueOf(prefs.getString(KEY_SPEED, SpeechSpeed.NORMAL.name)!!)
     }.getOrDefault(SpeechSpeed.NORMAL)
+    private val initialSceneModelInstalled = sceneModelStore.isModelInstalled()
 
     private val _uiState = MutableStateFlow(
         DrishtiUiState(
@@ -109,6 +129,14 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             speed = initialSpeed,
             autoAlerts = prefs.getBoolean(KEY_AUTO_ALERTS, true),
             vibration = prefs.getBoolean(KEY_VIBRATION, true),
+            sceneModelInstalled = initialSceneModelInstalled,
+            sceneModelConsentGranted = prefs.getBoolean(KEY_SCENE_MODEL_CONSENT, false),
+            sceneModelStatusText = if (initialSceneModelInstalled) {
+                PhraseBook.sceneModelInstalledReady.forLanguage(initialLanguage)
+            } else {
+                PhraseBook.sceneModelNotInstalledLabel.forLanguage(initialLanguage)
+            },
+            sceneModelSideloadPath = sceneModelStore.primaryModelFile().absolutePath,
             lastMessage = if (prefs.getBoolean(KEY_ONBOARDING, false)) {
                 PhraseBook.ready.forLanguage(initialLanguage)
             } else {
@@ -276,6 +304,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun describeAroundMe() {
+        if (_uiState.value.isExplainingScene) {
+            cancelSceneExplanation()
+            return
+        }
         val state = _uiState.value
         when {
             !state.cameraPermission -> {
@@ -297,6 +329,203 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         val text = PhraseBook.describe(objects)
         tracker.markDescribed(objects, now)
         speak(text)
+    }
+
+    /**
+     * Phase 2: Long-press scene explanation.
+     * - Plays haptic + short earcon immediately.
+     * - Takes the latest analysis frame as a copied Bitmap via [CameraAnalyzer.snapshotLatestBitmap]
+     *   (never opens a second camera capture).
+     * - Pauses automatic alerts while the VLM runs and announces that automatic alerts are paused.
+     * - Streams the VLM answer sentence by sentence to TTS.
+     * - Allows cancelling with another tap.
+     * - Handles "model not installed yet" and low-memory devices gracefully by speaking aloud.
+     */
+    fun explainScene() {
+        speech.playEarcon()
+        vibrate(critical = false)
+
+        if (_uiState.value.isExplainingScene) {
+            cancelSceneExplanation()
+            return
+        }
+
+        val state = _uiState.value
+        if (!state.cameraPermission) {
+            speak(PhraseBook.cameraPermission)
+            return
+        }
+        if (state.cameraError != null) {
+            speak(PhraseBook.cameraError)
+            return
+        }
+
+        refreshSceneModelStatus()
+        if (!sceneExplainer.isModelInstalled) {
+            speak(PhraseBook.sceneModelNotInstalled)
+            return
+        }
+
+        val snapshot = cameraAnalyzer.snapshotLatestBitmap()
+        if (snapshot == null) {
+            speak(PhraseBook.sceneNoFrame)
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val detectedObjects = tracker.current(now)
+        val language = state.spokenLanguage
+
+        // Pause automatic detector alerts while the VLM runs so that:
+        // 1) CPU/RAM are not contended between EfficientDet-Lite2 and Gemma 4 E2B;
+        // 2) automatic alerts do not interrupt or talk over the streamed scene explanation.
+        cameraAnalyzer.isPaused = true
+        _uiState.update {
+            it.copy(
+                isExplainingScene = true,
+                lastMessage = PhraseBook.sceneExplainingPausedAlerts.forLanguage(language)
+            )
+        }
+        speech.speak(PhraseBook.sceneExplainingPausedAlerts, state.language, flush = true)
+
+        val accumulatedSentences = StringBuilder()
+        sceneExplainJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = sceneExplainer.explainScene(
+                    frameBitmap = snapshot,
+                    currentDetections = detectedObjects,
+                    language = language,
+                    onSentence = { sentence, _ ->
+                        if (accumulatedSentences.isNotEmpty()) {
+                            accumulatedSentences.append(' ')
+                        }
+                        accumulatedSentences.append(sentence)
+                        val display = accumulatedSentences.toString()
+                        _uiState.update { it.copy(lastMessage = display) }
+                        // Queue after the "Analyzing scene..." announcement so sentences play in order.
+                        speech.speakSentence(sentence, _uiState.value.language, flush = false)
+                    }
+                )
+
+                withContext(Dispatchers.Main) {
+                    when (result) {
+                        is SceneExplainResult.Success -> Unit
+                        is SceneExplainResult.Cancelled -> Unit
+                        is SceneExplainResult.NoFrameAvailable -> {
+                            speak(PhraseBook.sceneNoFrame)
+                        }
+                        is SceneExplainResult.ModelNotInstalled -> {
+                            speak(PhraseBook.sceneModelNotInstalled)
+                        }
+                        is SceneExplainResult.LowMemory -> {
+                            val summary = PhraseBook.describe(detectedObjects)
+                            val fallback = SpokenText(
+                                hi = PhraseBook.sceneLowMemoryFallback.hi + " " + summary.hi,
+                                en = PhraseBook.sceneLowMemoryFallback.en + " " + summary.en
+                            )
+                            speak(fallback)
+                        }
+                        is SceneExplainResult.Failure -> {
+                            val summary = PhraseBook.describe(detectedObjects)
+                            val fallback = SpokenText(
+                                hi = PhraseBook.sceneErrorFallback.hi + " " + summary.hi,
+                                en = PhraseBook.sceneErrorFallback.en + " " + summary.en
+                            )
+                            speak(fallback)
+                        }
+                    }
+                }
+            } finally {
+                if (!snapshot.isRecycled) {
+                    snapshot.recycle()
+                }
+                cameraAnalyzer.isPaused = false
+                _uiState.update { it.copy(isExplainingScene = false) }
+            }
+        }
+    }
+
+    fun cancelSceneExplanation() {
+        if (!_uiState.value.isExplainingScene && sceneExplainJob?.isActive != true) return
+        sceneExplainer.cancel()
+        sceneExplainJob?.cancel()
+        sceneExplainJob = null
+        cameraAnalyzer.isPaused = false
+        speech.stopSpeaking()
+        _uiState.update { it.copy(isExplainingScene = false) }
+        speak(PhraseBook.sceneCancelled, flush = true)
+    }
+
+    fun setSceneExplainerForTesting(explainer: SceneExplainer) {
+        sceneExplainer = explainer
+        refreshSceneModelStatus()
+    }
+
+    fun refreshSceneModelStatus() {
+        val installed = sceneExplainer.isModelInstalled || sceneModelStore.isModelInstalled()
+        val lang = _uiState.value.spokenLanguage
+        _uiState.update {
+            it.copy(
+                sceneModelInstalled = installed,
+                sceneModelStatusText = if (installed) {
+                    PhraseBook.sceneModelInstalledReady.forLanguage(lang)
+                } else {
+                    PhraseBook.sceneModelNotInstalledLabel.forLanguage(lang)
+                },
+                sceneModelSideloadPath = sceneModelStore.primaryModelFile().absolutePath
+            )
+        }
+    }
+
+    fun grantSceneModelDownloadConsent() {
+        prefs.edit().putBoolean(KEY_SCENE_MODEL_CONSENT, true).apply()
+        _uiState.update { it.copy(sceneModelConsentGranted = true) }
+        speak(PhraseBook.sceneModelConsentNotice)
+    }
+
+    fun importSceneModelFromUri(uri: Uri) {
+        if (_uiState.value.sceneModelImporting) return
+        val lang = _uiState.value.spokenLanguage
+        _uiState.update {
+            it.copy(
+                sceneModelImporting = true,
+                sceneModelStatusText = PhraseBook.sceneModelImporting.forLanguage(lang)
+            )
+        }
+        speak(PhraseBook.sceneModelImporting)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = sceneModelStore.importFromUri(
+                uri = uri,
+                expectedSha256 = null,
+                onProgress = { copiedBytes ->
+                    val mbCopied = copiedBytes / (1024L * 1024L)
+                    val progressText = "${PhraseBook.sceneModelImporting.forLanguage(lang)} ($mbCopied MB)"
+                    _uiState.update { it.copy(sceneModelStatusText = progressText) }
+                }
+            )
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) {
+                    _uiState.update {
+                        it.copy(
+                            sceneModelImporting = false,
+                            sceneModelInstalled = true,
+                            sceneModelStatusText = PhraseBook.sceneModelInstalledReady.forLanguage(it.spokenLanguage)
+                        )
+                    }
+                    speak(PhraseBook.sceneModelInstalledReady)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            sceneModelImporting = false,
+                            sceneModelInstalled = sceneModelStore.isModelInstalled(),
+                            sceneModelStatusText = PhraseBook.sceneModelImportFailed.forLanguage(it.spokenLanguage)
+                        )
+                    }
+                    speak(PhraseBook.sceneModelImportFailed)
+                }
+            }
+        }
     }
 
     fun startVoiceCommand() {
@@ -519,6 +748,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        try {
+            sceneExplainJob?.cancel()
+            sceneExplainer.close()
+        } catch (_: Throwable) {
+        }
         try {
             cameraAnalyzer.close()
         } catch (_: Throwable) {

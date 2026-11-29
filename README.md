@@ -25,13 +25,31 @@ app can honestly measure.
   through a `FrameSource` interface (`PhoneCameraFrameSource` backed by CameraX
   `ImageAnalysis` with `STRATEGY_KEEP_ONLY_LATEST`, 4:3 analysis, and
   display-rotation handling, plus a stub `RemoteCameraFrameSource` for a future
-  Wi-Fi/BLE spectacle camera). When the phone is moving, analysis runs at roughly
-  5–6 fresh results per second (`180 ms` interval); when `StationaryFrameMonitor`
-  detects a stationary scene, it relaxes to ~2.2 FPS (`450 ms` interval) to save
-  battery and thermal headroom.
+  Wi-Fi/BLE spectacle camera). `FrameSource.snapshotLatestBitmap()` returns a
+  defensive copy of the latest oriented analysis frame so on-demand tasks never
+  open a second camera capture or block the camera executor. When the phone is
+  moving, analysis runs at roughly 5–6 fresh results per second (`180 ms`
+  interval); when `StationaryFrameMonitor` detects a stationary scene, it
+  relaxes to ~2.2 FPS (`450 ms` interval) to save battery and thermal headroom.
 - **Swappable Detector abstraction:** object detection sits behind a `Detector`
   interface and `DetectorFactory`/`DetectorConfig`, with `ObjectDetectorEngine`
   (EfficientDet-Lite2 int8) as the default implementation.
+- **On-demand scene explanation (Phase 2):** long-pressing anywhere on the main
+  screen triggers an immediate haptic pulse and short accessibility earcon,
+  takes a copied `Bitmap` snapshot from `FrameSource.snapshotLatestBitmap()`,
+  pauses automatic detector alerts (and announces that they are paused), and
+  runs an on-device vision-language model (`gemma-4-E2B-it.litertlm`, Apache-2.0)
+  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`).
+  The prompt is grounded with the detector's current confirmed objects
+  (object label, direction, and coarse distance band) and instructs the model to
+  describe only what is visible, mention rough positions, say `"मुझे पक्का नहीं पता"`
+  / `"I'm not sure"` when uncertain, and never claim a path is clear or safe.
+  The response is sanitized by `SceneSafetySanitizer` and streamed to TTS
+  sentence by sentence. Tapping anywhere on the screen cancels an active
+  explanation. If the 2.58 GB model is not installed yet, the app says so aloud
+  and guides the user to the explicit, consented one-time setup in Settings (or
+  ADB sideloading). On low-memory devices, `MemoryGuard` and `OutOfMemoryError`
+  recovery fall back gracefully to a spoken detector summary without crashing.
 - **Debug-only evaluation harness:** `DetectorEvaluator` and the debug-only
   `DebugEvaluationScreen` run the active `Detector` over a local folder of
   labelled images (`annotations.csv` or per-class subfolders) and report real
@@ -169,13 +187,15 @@ app/src/main/java/org/drishtimitra/app/
     AlertTracker.kt            temporal confirmation + anti-chatter
     PhraseBook.kt              all Hindi/English copy
   vision/
-    FrameSource.kt             FrameSource + PhoneCamera & RemoteCamera stub
+    FrameSource.kt             FrameSource + PhoneCamera & RemoteCamera stub + snapshotLatestBitmap()
     Detector.kt                Detector interface, DetectorConfig, DetectorFactory
     ObjectDetectorEngine.kt    MediaPipe EfficientDet-Lite2 Detector implementation
     DetectorEvaluator.kt       labelled-folder precision/recall & latency harness
+    SceneModelStore.kt         consented one-time .litertlm model store, resumable .part copy & SHA-256 verification
+    SceneExplainer.kt          LiteRT-LM Gemma 4 E2B runner, grounded prompt, sentence streamer & safety sanitizer
     CameraAnalyzer.kt          FrameSource consumer + detector runner
   speech/
-    SpeechController.kt        TTS, audio focus, offline-preferred STT
+    SpeechController.kt        TTS, earcon, sentence streaming, audio focus, offline-preferred STT
 ```
 
 ## Build
@@ -199,19 +219,34 @@ Unit and Robolectric UI tests:
 ```
 
 The tests cover direction/distance/path policy, label mapping, the anti-chatter
-tracker, forbidden safety wording, and the three main screens. The detector
-itself is validated by the bundled model and should also be checked on a real
-phone in real rooms before field use.
+tracker, forbidden safety wording, `FrameSource.snapshotLatestBitmap()`,
+grounded VLM prompt construction, sentence-by-sentence streaming, safety
+sanitization, low-memory fallback, and the main UI screens. The detector and VLM
+should also be checked on a real phone in real rooms before field use.
 
 ## Model provenance
 
-- **Model:** EfficientDet-Lite2, int8, COCO (90-class detector).
-- **Source:** MediaPipe model page / Google Cloud Storage:
-  `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite`
-- **License:** Apache 2.0 (TensorFlow model garden).
-- **SHA-256:** `b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896`
-- **Runtime:** `com.google.mediapipe:tasks-vision:0.10.35`.
-- **Evaluation status and failure modes:** see [MODEL_CARD.md](MODEL_CARD.md).
+1. **Bundled Object Detector:**
+   - **Model:** EfficientDet-Lite2, int8, COCO (90-class detector).
+   - **Source:** MediaPipe model page / Google Cloud Storage:
+     `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite`
+   - **License:** Apache 2.0 (TensorFlow model garden).
+   - **SHA-256:** `b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896`
+   - **Runtime:** `com.google.mediapipe:tasks-vision:0.10.35`.
+
+2. **Optional On-Device Scene Explanation VLM (User-Consented Install / Sideload):**
+   - **Model:** Gemma 4 E2B Instruction-Tuned LiteRT-LM (`gemma-4-E2B-it.litertlm`, 2,588,147,712 bytes).
+   - **Source:** `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
+   - **License:** Apache 2.0.
+   - **SHA-256:** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
+   - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.10.2`.
+   - **Sideloading via ADB (no browser required):**
+     ```bash
+     adb push gemma-4-E2B-it.litertlm /sdcard/Download/gemma-4-E2B-it.litertlm
+     # Then select the file in Drishti Mitra -> Settings -> Scene explanation model,
+     # or on debug builds push directly into files/models/gemma-4-E2B-it.litertlm
+     ```
+   - **Evaluation status and failure modes:** see [MODEL_CARD.md](MODEL_CARD.md).
 
 ## Privacy details
 

@@ -1,5 +1,6 @@
 package org.drishtimitra.app.vision
 
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
@@ -32,6 +33,15 @@ class CameraAnalyzer(
     var activeFrameSource: FrameSource = phoneFrameSource
         private set
 
+    /**
+     * When true (for example, while on-demand VLM scene explanation is running),
+     * incoming frames still update the [FrameSource] snapshot cache, but object
+     * detector inference is paused so CPU/RAM are dedicated to scene explanation
+     * and automatic alerts do not talk over the streamed explanation.
+     */
+    @Volatile
+    var isPaused: Boolean = false
+
     private var lastFrameAtNs = 0L
     private var smoothedFps = 0f
     private var lastErrorAtMs = 0L
@@ -56,11 +66,18 @@ class CameraAnalyzer(
         source.setErrorListener(::reportError)
     }
 
+    /**
+     * Returns an independent copied [Bitmap] snapshot of the latest analysis
+     * frame from the active [FrameSource], or null if no frame has arrived yet.
+     */
+    fun snapshotLatestBitmap(): Bitmap? = activeFrameSource.snapshotLatestBitmap()
+
     override fun analyze(image: ImageProxy) {
         phoneFrameSource.analyze(image)
     }
 
     internal fun consumeVisionFrame(frame: VisionFrame) {
+        if (isPaused) return
         val engine = engineProvider() ?: return
         val startNs = frame.timestampNs
         try {

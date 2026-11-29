@@ -162,6 +162,102 @@ object PhraseBook {
             )
         }
 
+    // Phase 2: On-device scene explanation and explicit model setup strings (Hindi + English).
+    val sceneExplainingPausedAlerts = SpokenText(
+        hi = "दृश्य समझ रहे हैं। स्वचालित चेतावनी रुकी है। रोकने के लिए स्क्रीन छुएँ।",
+        en = "Analyzing scene. Automatic alerts paused. Tap screen to cancel."
+    )
+
+    val sceneModelNotInstalled = SpokenText(
+        hi = "दृश्य विवरण मॉडल अभी इंस्टॉल नहीं है। सेटिंग्स में जाकर मॉडल इंस्टॉल करें।",
+        en = "The scene explanation model is not installed yet. Install the model in Settings."
+    )
+
+    val sceneLowMemoryFallback = SpokenText(
+        hi = "इस फ़ोन में बड़े दृश्य मॉडल के लिए पर्याप्त मेमोरी नहीं है। डिटेक्टर का संक्षिप्त विवरण सुनें।",
+        en = "This phone does not have enough memory for the scene model. Hearing short detector summary instead."
+    )
+
+    val sceneErrorFallback = SpokenText(
+        hi = "दृश्य विवरण पूरा नहीं हो सका। डिटेक्टर का संक्षिप्त विवरण सुनें।",
+        en = "Scene explanation could not complete. Hearing short detector summary instead."
+    )
+
+    val sceneNoFrame = SpokenText(
+        hi = "कैमरा फ़्रेम अभी उपलब्ध नहीं है। एक क्षण बाद फिर कोशिश करें।",
+        en = "No camera frame is ready yet. Try again in a moment."
+    )
+
+    val sceneCancelled = SpokenText(
+        hi = "विवरण रोका गया।",
+        en = "Description stopped."
+    )
+
+    val sceneUnsure = SpokenText(
+        hi = "मुझे पक्का नहीं पता। सावधानी से चलें और छड़ी का उपयोग करें।",
+        en = "I'm not sure. Move carefully and use your cane."
+    )
+
+    val sceneStopButton = SpokenText(
+        hi = "विवरण रोकें",
+        en = "Stop description"
+    )
+
+    val sceneStopSubtitle = SpokenText(
+        hi = "चल रहा दृश्य विवरण रोकने के लिए दबाएँ",
+        en = "Tap to cancel active scene explanation"
+    )
+
+    val sceneLongPressHint = SpokenText(
+        hi = "विस्तृत दृश्य सुनने के लिए स्क्रीन को दबाए रखें",
+        en = "Long-press anywhere on screen for detailed scene explanation"
+    )
+
+    val sceneModelSectionTitle = SpokenText(
+        hi = "दृश्य विवरण मॉडल (Gemma 4 E2B)",
+        en = "Scene explanation model (Gemma 4 E2B)"
+    )
+
+    val sceneModelConsentNotice = SpokenText(
+        hi = "यह 2.58 जीबी का अपाचे-2.0 मॉडल एक बार डाउनलोड होता है। दृष्टि मित्र में इंटरनेट अनुमति नहीं है; डाउनलोड फ़ोन के ब्राउज़र से होगा और फिर आप फ़ाइल चुनकर इंस्टॉल कर सकते हैं।",
+        en = "This 2.58 GB Apache-2.0 model is a one-time download. Drishti Mitra has no internet permission; download it in your browser, then select the file to install."
+    )
+
+    val sceneModelConsentButton = SpokenText(
+        hi = "एक बार मॉडल सेटअप चालू करें",
+        en = "Enable one-time model setup"
+    )
+
+    val sceneModelDownloadBrowserButton = SpokenText(
+        hi = "1. ब्राउज़र में मॉडल डाउनलोड खोलें",
+        en = "1. Open model download in browser"
+    )
+
+    val sceneModelImportFileButton = SpokenText(
+        hi = "2. डाउनलोड की गई .litertlm फ़ाइल चुनें",
+        en = "2. Select downloaded .litertlm file"
+    )
+
+    val sceneModelImporting = SpokenText(
+        hi = "मॉडल फ़ाइल जाँची और कॉपी की जा रही है...",
+        en = "Verifying and copying model file..."
+    )
+
+    val sceneModelInstalledReady = SpokenText(
+        hi = "दृश्य मॉडल इंस्टॉल और तैयार है।",
+        en = "Scene model is installed and ready."
+    )
+
+    val sceneModelNotInstalledLabel = SpokenText(
+        hi = "मॉडल अभी इंस्टॉल नहीं है",
+        en = "Model not installed yet"
+    )
+
+    val sceneModelImportFailed = SpokenText(
+        hi = "मॉडल फ़ाइल इंस्टॉल नहीं हो सकी।",
+        en = "Could not install the model file."
+    )
+
     fun describe(objects: List<TrackedObject>): SpokenText {
         val visible = objects
             .filter { it.confidence >= DetectionPolicy.MIN_CONFIDENCE }

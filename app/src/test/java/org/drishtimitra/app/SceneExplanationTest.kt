@@ -1,0 +1,215 @@
+package org.drishtimitra.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.drishtimitra.app.domain.AppLanguage
+import org.drishtimitra.app.domain.Direction
+import org.drishtimitra.app.domain.DistanceBand
+import org.drishtimitra.app.domain.NormalizedBox
+import org.drishtimitra.app.domain.ObjectKind
+import org.drishtimitra.app.domain.PhraseBook
+import org.drishtimitra.app.domain.TrackedObject
+import org.drishtimitra.app.vision.LiteRtLmRunner
+import org.drishtimitra.app.vision.LiteRtSceneExplainer
+import org.drishtimitra.app.vision.MemoryGuard
+import org.drishtimitra.app.vision.SceneExplainResult
+import org.drishtimitra.app.vision.SceneModelStatus
+import org.drishtimitra.app.vision.SceneModelStore
+import org.drishtimitra.app.vision.ScenePromptBuilder
+import org.drishtimitra.app.vision.SceneSafetySanitizer
+import org.drishtimitra.app.vision.SentenceStreamBuffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.security.MessageDigest
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class SceneExplanationTest {
+
+    private fun sampleObject(
+        kind: ObjectKind = ObjectKind.CHAIR,
+        direction: Direction = Direction.AHEAD,
+        distance: DistanceBand = DistanceBand.CLOSE
+    ) = TrackedObject(
+        key = "${kind.name}:${direction.name}",
+        kind = kind,
+        confidence = 0.89f,
+        box = NormalizedBox(0.35f, 0.40f, 0.65f, 0.85f),
+        direction = direction,
+        distance = distance,
+        isPathObstacle = true,
+        hits = 3,
+        isConfirmed = true
+    )
+
+    @Test
+    fun promptBuilderGroundsDetectorObjectsAndEnforcesSafetyRulesInHindiAndEnglish() {
+        val objects = listOf(
+            sampleObject(ObjectKind.CHAIR, Direction.AHEAD, DistanceBand.CLOSE),
+            sampleObject(ObjectKind.TABLE, Direction.LEFT, DistanceBand.NEARBY)
+        )
+
+        val enPrompt = ScenePromptBuilder.buildPrompt(objects, AppLanguage.ENGLISH)
+        assertTrue(enPrompt.contains("I'm not sure"))
+        assertTrue(enPrompt.contains("Never state that a path is safe, clear"))
+        assertTrue(enPrompt.contains("chair (ahead, close)"))
+        assertTrue(enPrompt.contains("table (on the left, a little far)"))
+
+        val hiPrompt = ScenePromptBuilder.buildPrompt(objects, AppLanguage.HINDI)
+        assertTrue(hiPrompt.contains("मुझे पक्का नहीं पता"))
+        assertTrue(hiPrompt.contains("रास्ता साफ़") || hiPrompt.contains("सुरक्षित"))
+        assertTrue(hiPrompt.contains("कुर्सी (सामने, पास)"))
+        assertTrue(hiPrompt.contains("मेज़ (बाएँ, थोड़ी दूर)"))
+    }
+
+    @Test
+    fun sentenceStreamBufferSplitsHindiPurnaViramAndEnglishPunctuationSentenceBySentence() {
+        val buffer = SentenceStreamBuffer()
+
+        assertEquals(emptyList<String>(), buffer.append("There is a wooden chair "))
+        val firstBatch = buffer.append("ahead. A table is on the left! ")
+        assertEquals(listOf("There is a wooden chair ahead.", "A table is on the left!"), firstBatch)
+
+        val secondBatch = buffer.append("सामने एक कुर्सी है। बाईं ओर मेज़ है")
+        assertEquals(listOf("सामने एक कुर्सी है।"), secondBatch)
+
+        assertEquals("बाईं ओर मेज़ है", buffer.flushRemaining())
+    }
+
+    @Test
+    fun safetySanitizerStripsForbiddenClearOrSafePathClaims() {
+        val unsafeEn = "The corridor is empty and the path is clear ahead."
+        val safeEn = SceneSafetySanitizer.sanitizeSentence(unsafeEn, AppLanguage.ENGLISH)
+        assertEquals(PhraseBook.safetyShort.en, safeEn)
+        assertFalse(safeEn.lowercase().contains("clear"))
+        assertFalse(safeEn.lowercase().contains("safe"))
+
+        val unsafeHi = "सामने रास्ता साफ़ है और चलने के लिए सुरक्षित है।"
+        val safeHi = SceneSafetySanitizer.sanitizeSentence(unsafeHi, AppLanguage.HINDI)
+        assertEquals(PhraseBook.safetyShort.hi, safeHi)
+        assertFalse(safeHi.contains("रास्ता साफ़"))
+        assertFalse(safeHi.contains("सुरक्षित"))
+
+        val normalEn = "A wooden chair is ahead and a table is on the left."
+        assertEquals(normalEn, SceneSafetySanitizer.sanitizeSentence(normalEn, AppLanguage.ENGLISH))
+    }
+
+    @Test
+    fun sceneExplainerHandlesMissingModelStreamsSanitizedSentencesAndHandlesLowMemoryGracefully() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val tempDir = File(context.cacheDir, "scene_test_models_${System.nanoTime()}").apply { mkdirs() }
+            val store = SceneModelStore(modelsDir = tempDir)
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.DKGRAY)
+            }
+
+            val fakeRunner = object : LiteRtLmRunner {
+                var shouldThrowOom = false
+                override val isInitialized: Boolean = true
+
+                override suspend fun streamMultimodalPrompt(
+                    modelFile: File,
+                    imagePngBytes: ByteArray,
+                    prompt: String,
+                    onTokenChunk: (String) -> Unit
+                ) {
+                    if (shouldThrowOom) {
+                        throw OutOfMemoryError("Simulated low-RAM device OOM")
+                    }
+                    onTokenChunk("A chair is ahead. ")
+                    onTokenChunk("The path is clear to walk. ")
+                    onTokenChunk("A wooden door is on the right.")
+                }
+
+                override fun cancelCurrent() = Unit
+                override fun close() = Unit
+            }
+
+            var availableRamAllowed = true
+            val memoryGuard = object : MemoryGuard {
+                override fun hasEnoughMemory(engineAlreadyLoaded: Boolean): Boolean = availableRamAllowed
+            }
+
+            val explainer = LiteRtSceneExplainer(
+                modelStore = store,
+                memoryGuard = memoryGuard,
+                runner = fakeRunner
+            )
+
+            // 1. Model not installed yet -> returns ModelNotInstalled without crashing
+            val missingResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onSentence = { _, _ -> }
+            )
+            assertTrue(missingResult is SceneExplainResult.ModelNotInstalled)
+
+            // Install a dummy model file (>= 1024 bytes) into the store with SHA-256 verification
+            val payload = ByteArray(2048) { (it % 251).toByte() }
+            val sha256 = MessageDigest.getInstance("SHA-256").digest(payload)
+                .joinToString("") { "%02x".format(it) }
+            val importRes = store.importFromStream(
+                input = ByteArrayInputStream(payload),
+                resumeFromPart = false,
+                expectedSha256 = sha256
+            )
+            assertTrue(importRes.isSuccess)
+            assertTrue(store.isModelInstalled())
+            assertTrue(store.currentStatus(verifyChecksum = false) is SceneModelStatus.Installed)
+
+            // 2. Low memory reported by MemoryGuard -> returns LowMemory gracefully
+            availableRamAllowed = false
+            val lowMemResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onSentence = { _, _ -> }
+            )
+            assertTrue(lowMemResult is SceneExplainResult.LowMemory)
+
+            // 3. OutOfMemoryError thrown during inference -> caught and converted to LowMemory
+            availableRamAllowed = true
+            fakeRunner.shouldThrowOom = true
+            val oomResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onSentence = { _, _ -> }
+            )
+            assertTrue(oomResult is SceneExplainResult.LowMemory)
+
+            // 4. Normal streaming -> sentences are streamed and unsafe sentence is sanitized
+            fakeRunner.shouldThrowOom = false
+            val streamedSentences = mutableListOf<Pair<String, Boolean>>()
+            val successResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onSentence = { sentence, isFirst ->
+                    streamedSentences += sentence to isFirst
+                }
+            )
+            assertTrue(successResult is SceneExplainResult.Success)
+            assertEquals(3, streamedSentences.size)
+            assertEquals("A chair is ahead." to true, streamedSentences[0])
+            // The unsafe "The path is clear to walk." sentence was replaced by PhraseBook.safetyShort.en
+            assertEquals(PhraseBook.safetyShort.en to false, streamedSentences[1])
+            assertEquals("A wooden door is on the right." to false, streamedSentences[2])
+
+            explainer.close()
+            tempDir.deleteRecursively()
+        }
+    }
+}

@@ -160,4 +160,44 @@ class FrameSourceAndDetectorTest {
         remoteSource.close()
         DetectorFactory.unregister("custom_test_model")
     }
+
+    @Test
+    fun `frame source snapshotLatestBitmap returns defensive copy without blocking camera pipeline`() {
+        val phoneSource = PhoneCameraFrameSource(movingIntervalMs = 100L)
+        assertEquals(null, phoneSource.snapshotLatestBitmap())
+
+        val firstFrame = solidBitmap(Color.RED, width = 20, height = 16)
+        assertTrue(phoneSource.deliverBitmap(firstFrame, timestampMs = 1_000L, timestampNs = 1_000_000_000L))
+
+        val snap1 = phoneSource.snapshotLatestBitmap()
+        org.junit.Assert.assertNotNull(snap1)
+        requireNotNull(snap1)
+        // Must be a defensive copy, not the same Bitmap instance
+        org.junit.Assert.assertNotSame(firstFrame, snap1)
+        assertEquals(20, snap1.width)
+        assertEquals(16, snap1.height)
+        assertEquals(Color.RED, snap1.getPixel(5, 5))
+
+        // Recycling the original analysis bitmap must not invalidate the snapshot copy
+        firstFrame.recycle()
+        assertFalse(snap1.isRecycled)
+        assertEquals(Color.RED, snap1.getPixel(5, 5))
+
+        // Delivering a subsequent camera frame updates the latest snapshot while snap1 remains valid
+        val secondFrame = solidBitmap(Color.GREEN, width = 24, height = 18)
+        assertTrue(phoneSource.deliverBitmap(secondFrame, timestampMs = 1_200L, timestampNs = 1_200_000_000L))
+        assertFalse(snap1.isRecycled)
+        assertEquals(Color.RED, snap1.getPixel(5, 5))
+
+        val snap2 = phoneSource.snapshotLatestBitmap()
+        requireNotNull(snap2)
+        assertEquals(24, snap2.width)
+        assertEquals(18, snap2.height)
+        assertEquals(Color.GREEN, snap2.getPixel(5, 5))
+
+        snap1.recycle()
+        snap2.recycle()
+        phoneSource.close()
+        assertEquals(null, phoneSource.snapshotLatestBitmap())
+    }
 }

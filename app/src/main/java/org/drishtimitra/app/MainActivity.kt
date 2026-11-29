@@ -109,6 +109,14 @@ fun DrishtiApp(
         pendingVoice = false
     }
 
+    val modelFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importSceneModelFromUri(uri)
+        }
+    }
+
     fun requestCamera() {
         requestedCamera = true
         cameraLauncher.launch(Manifest.permission.CAMERA)
@@ -124,6 +132,7 @@ fun DrishtiApp(
                 hasCamera = camera
                 hasMic = mic
                 viewModel.setCameraPermission(camera)
+                viewModel.refreshSceneModelStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -179,7 +188,9 @@ fun DrishtiApp(
                     onSettings = viewModel::openSettings,
                     onCameraReady = viewModel::onCameraReady,
                     onCameraError = viewModel::onCameraError,
-                    onRetryCamera = viewModel::retryCamera
+                    onRetryCamera = viewModel::retryCamera,
+                    onExplainScene = viewModel::explainScene,
+                    onCancelSceneExplanation = viewModel::cancelSceneExplanation
                 )
             }
         }
@@ -193,7 +204,17 @@ fun DrishtiApp(
             onVibration = viewModel::setVibration,
             onReplayTutorial = viewModel::replayOnboarding,
             onOpenPhoneSettings = { openAppSettings(context, context.packageName) },
-            onOpenSpeechSettings = { openSpeechSettings(context) }
+            onOpenSpeechSettings = { openSpeechSettings(context) },
+            onGrantSceneModelConsent = viewModel::grantSceneModelDownloadConsent,
+            onOpenSceneModelBrowserDownload = {
+                openModelDownloadInBrowser(context, org.drishtimitra.app.vision.SceneModelStore.MODEL_SOURCE_URL)
+            },
+            onSelectSceneModelFile = {
+                try {
+                    modelFilePickerLauncher.launch(arrayOf("*/*"))
+                } catch (_: Throwable) {
+                }
+            }
         )
 
         Screen.DEBUG_EVAL -> DebugEvaluationScreen(
@@ -205,6 +226,15 @@ fun DrishtiApp(
             onRunEvaluation = { viewModel.runDebugEvaluation() },
             onBack = viewModel::closeDebugEvaluation
         )
+    }
+}
+
+private fun openModelDownloadInBrowser(context: android.content.Context, url: String) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    } catch (_: Throwable) {
     }
 }
 

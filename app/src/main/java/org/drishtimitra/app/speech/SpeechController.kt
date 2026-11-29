@@ -171,6 +171,56 @@ class SpeechController(
         speakRaw(text.forLanguage(effectiveLanguage), flush)
     }
 
+    /**
+     * Queues or flushes a single streamed sentence from the on-device scene explainer.
+     * The first sentence uses [flush] = true (`QUEUE_FLUSH`) and subsequent sentences
+     * use [flush] = false (`QUEUE_ADD`) for sentence-by-sentence streaming.
+     */
+    fun speakSentence(sentence: String, language: AppLanguage, flush: Boolean) {
+        desiredLanguage = language
+        val trimmed = sentence.trim()
+        if (trimmed.isEmpty()) return
+        if (!ttsReady) {
+            pending = Pending(SpokenText(trimmed, trimmed), language, flush)
+            return
+        }
+        speakRaw(trimmed, flush)
+    }
+
+    /**
+     * Immediately stops active TTS playback (used when cancelling scene explanation with a tap).
+     */
+    fun stopSpeaking() {
+        pending = null
+        mainHandler.post {
+            try {
+                tts?.stop()
+            } catch (_: Throwable) {
+            }
+            abandonFocus()
+            setSpeaking(false)
+        }
+    }
+
+    /**
+     * Plays a short, immediate accessibility earcon tone upon long-pressing for scene explanation.
+     */
+    fun playEarcon() {
+        mainHandler.post {
+            try {
+                val toneGen = android.media.ToneGenerator(AudioManager.STREAM_ACCESSIBILITY, 80)
+                toneGen.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 120)
+                mainHandler.postDelayed({
+                    try {
+                        toneGen.release()
+                    } catch (_: Throwable) {
+                    }
+                }, 200L)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun speakRaw(text: String, flush: Boolean) {
         if (text.isBlank()) return
         mainHandler.post {
