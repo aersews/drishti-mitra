@@ -16,11 +16,12 @@ app can honestly measure.
 
 ## What is real in this version
 
-- **Real detector:** EfficientDet-Lite2 (int8, COCO), 7.5 MB, bundled in
-  `app/src/main/assets/efficientdet_lite2_int8.tflite`.
-- **Real on-device inference:** MediaPipe Tasks Vision on CPU. No network, Play
-  Services, accounts, or cloud calls. Its arm64 native library is 16 KB page-size
-  aligned, so it is compatible with newer Android devices.
+- **Two real, user-selectable on-device detectors (`Detector` interface):**
+  1. **EfficientDet-Lite2 (default, Apache-2.0):** int8 quantized COCO detector, 7.5 MB, bundled in `app/src/main/assets/efficientdet_lite2_int8.tflite` and run on CPU via MediaPipe Tasks Vision (`0.10.35`).
+  2. **YOLO26n LiteRT FP16 (second selectable detector, AGPL-3.0):** Ultralytics YOLO26 nano end-to-end COCO detector, 10.4 MB, bundled in `app/src/main/assets/yolo26n.tflite` and run on CPU (with XNNPACK) via Google's official LiteRT runtime (`com.google.ai.edge.litert:litert:1.4.2`). `Yolo26DetectorEngine` inspects the actual input (`[1, 3, 640, 640]` NCHW `float32`) and output (`[1, 300, 6]` end-to-end `[x1, y1, x2, y2, conf, class_id]`) tensor shapes at runtime via `YoloTensorLayout.inspect(...)`, applies aspect-ratio-preserving letterbox preprocessing, decodes end-to-end detections directly without redundant NMS (executing class-aware NMS only if a dense anchor grid tensor is detected at runtime), and maps 0-indexed COCO class IDs into the existing spoken indoor vocabulary (`ObjectKind.fromCocoClassId`) and alert policy (`DetectionPolicy`, `AlertTracker`).
+  - **Switching & Persistence:** Users can switch between **EfficientDet-Lite2** and **YOLO26n** in **Settings** (`SettingsScreen`) or by saying the voice command **“मॉडल बदलो” / “switch model”**, and the selection is persisted in `SharedPreferences`.
+  - **⚠️ License Warning:** Ultralytics YOLO26n (`yolo26n.tflite`) is licensed under **AGPL-3.0** unless a commercial license is obtained from Ultralytics. It **must be removed before any commercial or closed-source release**.
+- **Real on-device inference:** MediaPipe Tasks Vision (`0.10.35`) and Google AI Edge LiteRT (`1.4.2`) on CPU. No network, Play Services, accounts, or cloud calls.
 - **Camera & FrameSource pipeline:** all vision code consumes frames exclusively
   through a `FrameSource` interface (`PhoneCameraFrameSource` backed by CameraX
   `ImageAnalysis` with `STRATEGY_KEEP_ONLY_LATEST`, 4:3 analysis, and
@@ -32,8 +33,9 @@ app can honestly measure.
   interval); when `StationaryFrameMonitor` detects a stationary scene, it
   relaxes to ~2.2 FPS (`450 ms` interval) to save battery and thermal headroom.
 - **Swappable Detector abstraction:** object detection sits behind a `Detector`
-  interface and `DetectorFactory`/`DetectorConfig`, with `ObjectDetectorEngine`
-  (EfficientDet-Lite2 int8) as the default implementation.
+  interface and `DetectorFactory`/`DetectorConfig`/`DetectorModelChoice`, with
+  `ObjectDetectorEngine` (EfficientDet-Lite2 int8) as the default implementation
+  and `Yolo26DetectorEngine` (YOLO26n LiteRT FP16) registered alongside it.
 - **On-demand scene explanation (Phase 2):** long-pressing anywhere on the main
   screen triggers an immediate haptic pulse and short accessibility earcon,
   takes a copied `Bitmap` snapshot from `FrameSource.snapshotLatestBitmap()`,
@@ -119,9 +121,10 @@ app can honestly measure.
     names as a fallback. See [FACE_DATA_POLICY.md](FACE_DATA_POLICY.md).
 - **Debug-only evaluation harness:** `DetectorEvaluator`, `FaceEvaluator`, and
   the debug-only `DebugEvaluationScreen` (`FLAG_SECURE`) measure per-class
-  object detection precision/recall/latency and face recognition False Accept
-  Rate (FAR) / False Reject Rate (FRR) on local folders of test images—with zero
-  synthetic numbers.
+  object detection precision/recall and on-device inference latency for **both**
+  `EfficientDet-Lite2` and `YOLO26n` side-by-side, as well as face recognition
+  False Accept Rate (FAR) / False Reject Rate (FRR) on local folders of test
+  images—with zero synthetic numbers.
 - **Short temporal filter:** an object must be seen twice or arrive with high
   confidence before it can trigger an automatic warning.
 - **Anti-chatter policy:** a static object is announced once. It is announced
@@ -283,8 +286,9 @@ app/src/main/java/org/drishtimitra/app/
     PhraseBook.kt              all Hindi/English copy
   vision/
     FrameSource.kt             FrameSource + PhoneCamera & RemoteCamera stub + snapshotLatestBitmap()
-    Detector.kt                Detector interface, DetectorConfig, DetectorFactory
+    Detector.kt                Detector interface, DetectorConfig, DetectorModelChoice, DetectorFactory
     ObjectDetectorEngine.kt    MediaPipe EfficientDet-Lite2 Detector implementation
+    Yolo26DetectorEngine.kt    LiteRT YOLO26n Detector implementation (runtime tensor inspection, NCHW letterbox, end-to-end / conditional NMS)
     DetectorEvaluator.kt       labelled-folder precision/recall & latency harness
     SceneModelStore.kt         consented one-time .litertlm model store, resumable .part copy & SHA-256 verification
     SceneExplainer.kt          LiteRT-LM Gemma 4 E2B runner, grounded prompt, sentence streamer & safety sanitizer
@@ -328,7 +332,7 @@ main UI screens.
 
 ## Model provenance
 
-1. **Bundled Object Detector:**
+1. **Bundled Object Detector 1 (Default):**
    - **Model:** EfficientDet-Lite2, int8, COCO (90-class detector).
    - **Source:** MediaPipe model page / Google Cloud Storage:
      `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite`
@@ -336,7 +340,14 @@ main UI screens.
    - **SHA-256:** `b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896`
    - **Runtime:** `com.google.mediapipe:tasks-vision:0.10.35`.
 
-2. **Bundled Face Detector (Phase 4 Known People):**
+2. **Bundled Object Detector 2 (User-Selectable via Settings or `"switch model"`):**
+   - **Model:** Ultralytics YOLO26n LiteRT FP16 (`yolo26n.tflite`, 10,363,712 bytes, COCO 80-class detector).
+   - **Source:** `https://huggingface.co/Arm/yolo26n-fp16-litert/resolve/main/yolo26n_conv2d_f16_weights.tflite` (converted from Ultralytics `yolo26n.pt` `https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt`).
+   - **License:** **AGPL-3.0** (unless a commercial license is obtained from Ultralytics). **WARNING: This model must be removed before any commercial or closed-source release.**
+   - **SHA-256:** `474db10fde475b40d5cd74901e36781d2a8df3597b1a8a9c6751e893a63d053b`
+   - **Runtime:** `com.google.ai.edge.litert:litert:1.4.2`.
+
+3. **Bundled Face Detector (Phase 4 Known People):**
    - **Model:** MediaPipe BlazeFace Short-Range (`blaze_face_short_range.tflite`, float16, 229,746 bytes).
    - **Source:** `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite`
    - **License:** Apache 2.0.

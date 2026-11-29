@@ -117,8 +117,9 @@ dependencies {
 
   implementation(libs.kotlinx.coroutines.android)
 
-  // On-device object detection. The model is bundled in app/src/main/assets.
+  // On-device object detection. The models are bundled in app/src/main/assets.
   implementation("com.google.mediapipe:tasks-vision:0.10.35")
+  implementation(libs.litert)
 
   // On-device vision-language model runtime (LiteRT-LM Kotlin API).
   implementation(libs.litertlm.android)

@@ -98,9 +98,10 @@ class DrishtiUiSmokeTest {
     }
 
     @Test
-    fun settingsExposeLanguageAndSpeed() {
+    fun settingsExposeLanguageSpeedAndDetectorSelection() {
         var language: AppLanguage? = null
         var speed: SpeechSpeed? = null
+        var selectedDetector: org.drishtimitra.app.vision.DetectorModelChoice? = null
         val state = DrishtiUiState(
             screen = Screen.SETTINGS,
             language = AppLanguage.HINDI,
@@ -118,6 +119,7 @@ class DrishtiUiSmokeTest {
                     onSetSpeed = { speed = it },
                     onAutoAlerts = {},
                     onVibration = {},
+                    onSetDetectorModel = { selectedDetector = it },
                     onReplayTutorial = {},
                     onOpenPhoneSettings = {},
                     onOpenSpeechSettings = {}
@@ -129,12 +131,15 @@ class DrishtiUiSmokeTest {
         assertEquals(AppLanguage.ENGLISH, language)
         compose.onNodeWithTag("settings_speed_slow").performScrollTo().performClick()
         assertEquals(SpeechSpeed.SLOW, speed)
+        compose.onNodeWithTag("settings_detector_yolo26n").performScrollTo().performClick()
+        assertEquals(org.drishtimitra.app.vision.DetectorModelChoice.YOLO26N, selectedDetector)
+        compose.onNodeWithTag("settings_yolo26_license_warning").performScrollTo().assertIsDisplayed()
     }
 
     @Test
-    fun debugEvaluationScreenDisplaysMeasuredMetricsAndTriggerButton() {
+    fun debugEvaluationScreenDisplaysMeasuredMetricsForBothDetectorsAndTriggerButton() {
         var runClicked = false
-        val report = EvaluationReport(
+        val report1 = EvaluationReport(
             modelId = "efficientdet_lite2_int8",
             modelDescription = "EfficientDet-Lite2 int8 · COCO · 7.5 MB",
             datasetPath = "/data/user/0/org.drishtimitra.app/files/eval_dataset",
@@ -152,14 +157,34 @@ class DrishtiUiSmokeTest {
                 )
             )
         )
+        val report2 = EvaluationReport(
+            modelId = "yolo26n_litert_fp16",
+            modelDescription = "YOLO26n LiteRT FP16 · COCO · 10.4 MB (AGPL-3.0)",
+            datasetPath = "/data/user/0/org.drishtimitra.app/files/eval_dataset",
+            evaluatedImages = 2,
+            skippedImages = 0,
+            averageLatencyMs = 46.0,
+            minLatencyMs = 42L,
+            maxLatencyMs = 50L,
+            perClass = mapOf(
+                ObjectKind.CHAIR to ClassEvaluationMetrics(
+                    kind = ObjectKind.CHAIR,
+                    truePositives = 2,
+                    falsePositives = 0,
+                    falseNegatives = 0
+                )
+            )
+        )
         compose.setContent {
             DrishtiTheme {
                 DebugEvaluationScreen(
                     language = AppLanguage.ENGLISH,
-                    folderPath = report.datasetPath,
+                    folderPath = report1.datasetPath,
                     isRunning = false,
                     progressText = "",
-                    report = report,
+                    report = report1,
+                    secondaryReport = report2,
+                    reports = listOf(report1, report2),
                     onRunEvaluation = { runClicked = true },
                     onBack = {}
                 )
@@ -168,8 +193,11 @@ class DrishtiUiSmokeTest {
         compose.onNodeWithTag("debug_evaluation_screen").assertIsDisplayed()
         compose.onNodeWithTag("debug_eval_run_button").performClick()
         assertTrue(runClicked)
+        compose.onNodeWithTag("debug_eval_comparison_efficientdet_lite2_int8").assertIsDisplayed()
+        compose.onNodeWithTag("debug_eval_comparison_yolo26n_litert_fp16").assertIsDisplayed()
         compose.onNodeWithTag("debug_eval_latency_summary").assertIsDisplayed()
-        compose.onNodeWithTag("debug_eval_class_chair").assertIsDisplayed()
+        compose.onNodeWithTag("debug_eval_latency_summary_yolo26n_litert_fp16").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("debug_eval_class_chair").performScrollTo().assertIsDisplayed()
     }
 
     @Test

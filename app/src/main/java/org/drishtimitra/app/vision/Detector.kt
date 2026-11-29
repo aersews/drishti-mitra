@@ -42,8 +42,55 @@ interface Detector : AutoCloseable {
 }
 
 /**
+ * User-selectable real-time object detector models available via [DetectorFactory].
+ */
+enum class DetectorModelChoice(
+    val modelId: String,
+    val assetPath: String,
+    val modelDescription: String,
+    val displayLabelEn: String,
+    val displayLabelHi: String
+) {
+    EFFICIENTDET_LITE2(
+        modelId = ObjectDetectorEngine.MODEL_ID,
+        assetPath = ObjectDetectorEngine.MODEL_ASSET,
+        modelDescription = ObjectDetectorEngine.MODEL_DESCRIPTION,
+        displayLabelEn = "EfficientDet-Lite2 (Apache-2.0)",
+        displayLabelHi = "EfficientDet-Lite2 (Apache-2.0)"
+    ),
+    YOLO26N(
+        modelId = Yolo26DetectorEngine.MODEL_ID,
+        assetPath = Yolo26DetectorEngine.MODEL_ASSET,
+        modelDescription = Yolo26DetectorEngine.MODEL_DESCRIPTION,
+        displayLabelEn = "YOLO26n LiteRT (AGPL-3.0)",
+        displayLabelHi = "YOLO26n LiteRT (AGPL-3.0)"
+    );
+
+    fun toConfig(
+        distanceEstimator: DistanceEstimator = BoundingBoxDistanceEstimator
+    ): DetectorConfig = DetectorConfig(
+        modelId = modelId,
+        assetPath = assetPath,
+        modelDescription = modelDescription,
+        distanceEstimator = distanceEstimator
+    )
+
+    fun next(): DetectorModelChoice = when (this) {
+        EFFICIENTDET_LITE2 -> YOLO26N
+        YOLO26N -> EFFICIENTDET_LITE2
+    }
+
+    companion object {
+        fun fromModelId(modelId: String?): DetectorModelChoice =
+            entries.firstOrNull { it.modelId.equals(modelId, ignoreCase = true) }
+                ?: EFFICIENTDET_LITE2
+    }
+}
+
+/**
  * Registry and factory for creating a [Detector] from a [DetectorConfig].
- * Keeps EfficientDet-Lite2 ([ObjectDetectorEngine]) as the default model.
+ * Keeps EfficientDet-Lite2 ([ObjectDetectorEngine]) as the default model and
+ * registers YOLO26n ([Yolo26DetectorEngine]) as the second user-selectable detector.
  */
 object DetectorFactory {
 
@@ -53,6 +100,9 @@ object DetectorFactory {
         register(ObjectDetectorEngine.MODEL_ID) { context, config ->
             ObjectDetectorEngine(context, config)
         }
+        register(Yolo26DetectorEngine.MODEL_ID) { context, config ->
+            Yolo26DetectorEngine(context, config)
+        }
     }
 
     fun register(modelId: String, builder: (Context, DetectorConfig) -> Detector) {
@@ -60,7 +110,7 @@ object DetectorFactory {
     }
 
     fun unregister(modelId: String) {
-        if (modelId != ObjectDetectorEngine.MODEL_ID) {
+        if (modelId != ObjectDetectorEngine.MODEL_ID && modelId != Yolo26DetectorEngine.MODEL_ID) {
             builders.remove(modelId)
         }
     }

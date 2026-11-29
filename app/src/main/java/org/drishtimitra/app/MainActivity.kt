@@ -284,6 +284,9 @@ fun DrishtiApp(
             onSetSpeed = viewModel::setSpeed,
             onAutoAlerts = viewModel::setAutoAlerts,
             onVibration = viewModel::setVibration,
+            onSetDetectorModel = { choice ->
+                viewModel.setDetectorModel(choice, announce = true)
+            },
             onReplayTutorial = viewModel::replayOnboarding,
             onOpenPhoneSettings = { openAppSettings(context, context.packageName) },
             onOpenSpeechSettings = { openSpeechSettings(context) },
@@ -304,7 +307,8 @@ fun DrishtiApp(
             onOpenCaregiverMode = viewModel::openCaregiverMode,
             onOpenVoiceDebug = viewModel::openVoiceDebug,
             onOpenFaceDebug = viewModel::openFaceDebug,
-            onOpenSceneDebug = viewModel::openSceneDebug
+            onOpenSceneDebug = viewModel::openSceneDebug,
+            onOpenDebugEvaluation = { viewModel.openDebugEvaluation() }
         )
 
         Screen.CAREGIVER -> CaregiverScreen(
@@ -357,6 +361,8 @@ fun DrishtiApp(
             isRunning = state.debugEvalRunning,
             progressText = state.debugEvalProgress,
             report = state.debugEvalReport,
+            secondaryReport = state.debugEvalSecondaryReport,
+            reports = state.debugEvalReports,
             faceEvalFolderPath = state.debugFaceEvalFolderPath,
             faceEvalReport = state.debugFaceEvalReport,
             onRunEvaluation = { viewModel.runDebugEvaluation() },

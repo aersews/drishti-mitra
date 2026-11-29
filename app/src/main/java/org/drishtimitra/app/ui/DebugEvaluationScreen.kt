@@ -68,6 +68,8 @@ fun DebugEvaluationScreen(
     isRunning: Boolean,
     progressText: String,
     report: EvaluationReport?,
+    secondaryReport: EvaluationReport? = null,
+    reports: List<EvaluationReport> = emptyList(),
     faceEvalFolderPath: String = "",
     faceEvalReport: FaceEvaluationReport? = null,
     onRunEvaluation: () -> Unit,
@@ -76,6 +78,13 @@ fun DebugEvaluationScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+
+    val allReports: List<EvaluationReport> = when {
+        reports.isNotEmpty() -> reports
+        report != null && secondaryReport != null -> listOf(report, secondaryReport)
+        report != null -> listOf(report)
+        else -> emptyList()
+    }
 
     DisposableEffect(context) {
         val window = (context as? Activity)?.window
@@ -174,8 +183,8 @@ fun DebugEvaluationScreen(
                     )
                 }
 
-                if (report != null) {
-                    if (report.evaluatedImages == 0) {
+                if (allReports.isNotEmpty()) {
+                    if (allReports.all { it.evaluatedImages == 0 }) {
                         SectionCard(borderColor = Amber) {
                             Text(
                                 text = PhraseBook.debugEvalNoImages.forLanguage(language),
@@ -185,74 +194,118 @@ fun DebugEvaluationScreen(
                             )
                         }
                     } else {
-                        SectionCard(borderColor = Success) {
-                            Text(
-                                text = report.modelDescription,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Success
-                            )
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "Images: %d evaluated (%d skipped) · Avg latency: %.1f ms (min %d ms, max %d ms)",
-                                    report.evaluatedImages,
-                                    report.skippedImages,
-                                    report.averageLatencyMs,
-                                    report.minLatencyMs,
-                                    report.maxLatencyMs
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
-                                modifier = Modifier.testTag("debug_eval_latency_summary")
-                            )
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "Micro Precision: %s · Micro Recall: %s",
-                                    formatRatio(report.microPrecision),
-                                    formatRatio(report.microRecall)
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
-                        }
-
-                        SectionCard(borderColor = Border) {
-                            Text(
-                                text = if (language == AppLanguage.HINDI) {
-                                    "प्रति वर्ग परिणाम (Precision / Recall)"
-                                } else {
-                                    "Per-class Precision & Recall"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Amber
-                            )
-                            report.perClass.values.forEach { metric ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .testTag("debug_eval_class_${metric.kind.name.lowercase(Locale.ROOT)}")
-                                ) {
-                                    Text(
-                                        text = "${metric.kind.labelHi} / ${metric.kind.labelEn}",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextPrimary
-                                    )
+                        if (allReports.size >= 2) {
+                            SectionCard(borderColor = Info) {
+                                Text(
+                                    text = if (language == AppLanguage.HINDI) {
+                                        "दोनों डिटेक्टर मॉडल की गति तुलना (EfficientDet-Lite2 बनाम YOLO26n)"
+                                    } else {
+                                        "Dual-Detector On-Device Latency Comparison"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Info
+                                )
+                                allReports.forEach { modelReport ->
                                     Text(
                                         text = String.format(
                                             Locale.US,
-                                            "P: %s · R: %s (TP=%d, FP=%d, FN=%d)",
-                                            formatRatio(metric.precision),
-                                            formatRatio(metric.recall),
-                                            metric.truePositives,
-                                            metric.falsePositives,
-                                            metric.falseNegatives
+                                            "• %s: %.1f ms avg (min %d ms, max %d ms, %d frames)",
+                                            modelReport.modelDescription,
+                                            modelReport.averageLatencyMs,
+                                            modelReport.minLatencyMs,
+                                            modelReport.maxLatencyMs,
+                                            modelReport.evaluatedImages
                                         ),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextSecondary
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.testTag("debug_eval_comparison_${modelReport.modelId}")
                                     )
+                                }
+                            }
+                        }
+
+                        allReports.forEachIndexed { index, modelReport ->
+                            val latencyTag = if (index == 0) {
+                                "debug_eval_latency_summary"
+                            } else {
+                                "debug_eval_latency_summary_${modelReport.modelId}"
+                            }
+                            SectionCard(borderColor = Success) {
+                                Text(
+                                    text = modelReport.modelDescription,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Success
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Images: %d evaluated (%d skipped) · Avg latency: %.1f ms (min %d ms, max %d ms)",
+                                        modelReport.evaluatedImages,
+                                        modelReport.skippedImages,
+                                        modelReport.averageLatencyMs,
+                                        modelReport.minLatencyMs,
+                                        modelReport.maxLatencyMs
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.testTag(latencyTag)
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Micro Precision: %s · Micro Recall: %s",
+                                        formatRatio(modelReport.microPrecision),
+                                        formatRatio(modelReport.microRecall)
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            if (modelReport.perClass.isNotEmpty()) {
+                                SectionCard(borderColor = Border) {
+                                    Text(
+                                        text = if (language == AppLanguage.HINDI) {
+                                            "प्रति वर्ग परिणाम (${modelReport.modelId})"
+                                        } else {
+                                            "Per-class Precision & Recall (${modelReport.modelId})"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Amber
+                                    )
+                                    modelReport.perClass.values.forEach { metric ->
+                                        val classTag = if (index == 0) {
+                                            "debug_eval_class_${metric.kind.name.lowercase(Locale.ROOT)}"
+                                        } else {
+                                            "debug_eval_class_${modelReport.modelId}_${metric.kind.name.lowercase(Locale.ROOT)}"
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp)
+                                                .testTag(classTag)
+                                        ) {
+                                            Text(
+                                                text = "${metric.kind.labelHi} / ${metric.kind.labelEn}",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextPrimary
+                                            )
+                                            Text(
+                                                text = String.format(
+                                                    Locale.US,
+                                                    "P: %s · R: %s (TP=%d, FP=%d, FN=%d)",
+                                                    formatRatio(metric.precision),
+                                                    formatRatio(metric.recall),
+                                                    metric.truePositives,
+                                                    metric.falsePositives,
+                                                    metric.falseNegatives
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

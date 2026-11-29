@@ -44,6 +44,7 @@ import org.drishtimitra.app.vision.Detector
 import org.drishtimitra.app.vision.DetectorConfig
 import org.drishtimitra.app.vision.DetectorEvaluator
 import org.drishtimitra.app.vision.DetectorFactory
+import org.drishtimitra.app.vision.DetectorModelChoice
 import org.drishtimitra.app.vision.EncryptedFaceStore
 import org.drishtimitra.app.vision.EvaluationReport
 import org.drishtimitra.app.vision.FACE_TAG
@@ -55,6 +56,8 @@ import org.drishtimitra.app.vision.FacePipelineFrameResult
 import org.drishtimitra.app.vision.FacePipelineRunner
 import org.drishtimitra.app.vision.FakeFaceEmbedder
 import org.drishtimitra.app.vision.FrameSource
+import org.drishtimitra.app.vision.GroundTruthObject
+import org.drishtimitra.app.vision.LabelledImageSample
 import org.drishtimitra.app.vision.LiteRtSceneExplainer
 import org.drishtimitra.app.vision.MediaPipeFaceDetectorEngine
 import org.drishtimitra.app.vision.MediaPipeFaceEmbedder
@@ -148,13 +151,16 @@ data class DrishtiUiState(
     val lastVoiceErrorText: String = "",
     val speechRecognitionAvailable: Boolean = true,
     val onDeviceRecognitionAvailable: Boolean = false,
-    val activeVisionModelLabel: String = VisionModelMode.FAST_DETECTOR.label,
+    val detectorModelChoice: DetectorModelChoice = DetectorModelChoice.EFFICIENTDET_LITE2,
+    val activeVisionModelLabel: String = DetectorModelChoice.EFFICIENTDET_LITE2.modelDescription,
     val lastMessage: String = "",
     val lastLatencyMs: Long = 0L,
     val debugEvalFolderPath: String = "",
     val debugEvalRunning: Boolean = false,
     val debugEvalProgress: String = "",
     val debugEvalReport: EvaluationReport? = null,
+    val debugEvalSecondaryReport: EvaluationReport? = null,
+    val debugEvalReports: List<EvaluationReport> = emptyList(),
     val debugFaceEvalFolderPath: String = "",
     val debugFaceEvalReport: FaceEvaluationReport? = null
 )
@@ -204,6 +210,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_SCENE_MODEL_CONSENT = "scene_model_consent"
         private const val KEY_KNOWN_PEOPLE_ENABLED = "known_people_enabled"
         private const val KEY_KNOWN_PEOPLE_THUMBNAILS = "known_people_thumbnails"
+        private const val KEY_DETECTOR_MODEL = "detector_model_id"
         const val DEFAULT_EVAL_DIR_NAME = "eval_dataset"
         const val DEFAULT_FACE_EVAL_DIR_NAME = "face_eval_dataset"
     }
@@ -267,11 +274,16 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var lastFaceHandledAtMs: Long = 0L
 
+    private val initialDetectorChoice: DetectorModelChoice =
+        DetectorModelChoice.fromModelId(prefs.getString(KEY_DETECTOR_MODEL, null))
+
     @Volatile
-    private var detectorConfig: DetectorConfig = DetectorConfig()
+    private var detectorConfig: DetectorConfig = initialDetectorChoice.toConfig()
 
     @Volatile
     private var detector: Detector? = null
+
+    private var detectorReloadJob: Job? = null
 
     val cameraAnalyzer = CameraAnalyzer(
         engineProvider = { detector },
@@ -312,6 +324,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             faceEmbedderDescription = faceEmbedder.modelDescription,
             registeredPeople = encryptedFaceStore.listPeople(),
             caregiverPinConfigured = caregiverPinManager.isPinConfigured(),
+            detectorModelChoice = initialDetectorChoice,
+            activeVisionModelLabel = initialDetectorChoice.modelDescription,
             lastMessage = if (prefs.getBoolean(KEY_ONBOARDING, false)) {
                 PhraseBook.ready.forLanguage(initialLanguage)
             } else {
@@ -1753,24 +1767,70 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(PhraseBook.notUnderstood, repeatable = false)
     }
 
-    fun switchVisionModel() {
-        refreshSceneModelStatus()
-        if (visionModelMode == VisionModelMode.FAST_DETECTOR) {
-            if (!sceneExplainer.isModelInstalled) {
-                Log.i(SpeechController.VOICE_TAG, "switchVisionModel: Scene VLM not installed; keeping Fast Detector")
-                speak(PhraseBook.modelSwitchSceneVlmNotInstalled)
-                return
-            }
-            visionModelMode = VisionModelMode.SCENE_VLM
-            _uiState.update { it.copy(activeVisionModelLabel = VisionModelMode.SCENE_VLM.label) }
-            Log.i(SpeechController.VOICE_TAG, "Switched vision model mode to SCENE_VLM")
-            speak(PhraseBook.modelSwitchedToSceneVlm)
-        } else {
-            visionModelMode = VisionModelMode.FAST_DETECTOR
-            _uiState.update { it.copy(activeVisionModelLabel = VisionModelMode.FAST_DETECTOR.label) }
-            Log.i(SpeechController.VOICE_TAG, "Switched vision model mode to FAST_DETECTOR")
-            speak(PhraseBook.modelSwitchedToFastDetector)
+    fun setDetectorModel(choice: DetectorModelChoice, announce: Boolean = true) {
+        val newConfig = choice.toConfig()
+        prefs.edit().putString(KEY_DETECTOR_MODEL, choice.modelId).apply()
+        detectorConfig = newConfig
+        tracker.clear()
+
+        val spokenAnnouncement = when (choice) {
+            DetectorModelChoice.EFFICIENTDET_LITE2 -> PhraseBook.modelSwitchedToEfficientDet
+            DetectorModelChoice.YOLO26N -> PhraseBook.modelSwitchedToYolo26n
         }
+
+        _uiState.update {
+            it.copy(
+                detectorModelChoice = choice,
+                activeVisionModelLabel = choice.modelDescription,
+                modelReady = false,
+                modelError = null
+            )
+        }
+
+        if (announce) {
+            Log.i(SpeechController.VOICE_TAG, "Switched detector model to ${choice.modelId}")
+            speak(spokenAnnouncement)
+        }
+
+        detectorReloadJob?.cancel()
+        val previousDetector = detector
+        detector = null
+        detectorReloadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                previousDetector?.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                val engine = DetectorFactory.create(getApplication(), newConfig)
+                detector = engine
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            detectorModelChoice = choice,
+                            activeVisionModelLabel = engine.modelDescription,
+                            modelReady = true,
+                            modelError = null
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                detector = null
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            modelReady = false,
+                            modelError = t.message ?: "model load failed"
+                        )
+                    }
+                    speak(PhraseBook.modelError)
+                }
+            }
+        }
+    }
+
+    fun switchVisionModel() {
+        val nextChoice = _uiState.value.detectorModelChoice.next()
+        setDetectorModel(nextChoice, announce = true)
     }
 
     fun repeatLastSpoken() {
@@ -1968,11 +2028,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     fun runDebugEvaluation(folderOverride: File? = null) {
         if (!BuildConfig.DEBUG) return
         if (_uiState.value.debugEvalRunning) return
-        val activeDetector = detector
-        if (activeDetector == null) {
-            speak(PhraseBook.modelError)
-            return
-        }
         val folder = folderOverride ?: File(
             _uiState.value.debugEvalFolderPath.ifBlank { defaultEvalDirectory().absolutePath }
         )
@@ -1981,35 +2036,105 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 debugEvalFolderPath = folder.absolutePath,
                 debugEvalRunning = true,
                 debugEvalProgress = "",
-                debugEvalReport = null
+                debugEvalReport = null,
+                debugEvalSecondaryReport = null,
+                debugEvalReports = emptyList()
             )
         }
         speak(PhraseBook.debugEvalRunning)
 
         viewModelScope.launch(Dispatchers.IO) {
-            val report = evaluator.evaluateFolder(
-                folder = folder,
-                detector = activeDetector,
-                onProgress = { done, total ->
-                    _uiState.update { state ->
-                        state.copy(debugEvalProgress = "$done / $total")
+            val activeChoice = _uiState.value.detectorModelChoice
+            val currentDetector = detector
+            val folderSamples = evaluator.loadSamplesFromFolder(folder)
+
+            // If the evaluation folder has labelled images on disk, evaluate those images.
+            // If no labelled images exist yet in the folder, run a 3-frame device latency benchmark
+            // across both EfficientDet-Lite2 and YOLO26n so the evaluation harness always shows
+            // real measured on-device inference latency for both models.
+            val samplesToEvaluate: List<LabelledImageSample> = if (folderSamples.isNotEmpty()) {
+                folderSamples
+            } else {
+                listOf(1, 2, 3).map { idx ->
+                    LabelledImageSample(
+                        id = "device_latency_frame_$idx",
+                        groundTruth = emptyList(),
+                        bitmapLoader = {
+                            cameraAnalyzer.snapshotLatestBitmap()
+                                ?: Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+                        }
+                    )
+                }
+            }
+
+            val reportsByChoice = LinkedHashMap<DetectorModelChoice, EvaluationReport>()
+            for (choice in listOf(DetectorModelChoice.EFFICIENTDET_LITE2, DetectorModelChoice.YOLO26N)) {
+                val reuseCurrent = currentDetector != null && choice == activeChoice &&
+                    currentDetector.modelId == choice.modelId
+                val engine = if (reuseCurrent) {
+                    currentDetector!!
+                } else {
+                    DetectorFactory.create(getApplication(), choice.toConfig())
+                }
+                try {
+                    val report = evaluator.evaluateSamples(
+                        datasetPath = folder.absolutePath,
+                        samples = samplesToEvaluate,
+                        detector = engine,
+                        onProgress = { done, total ->
+                            _uiState.update { state ->
+                                state.copy(debugEvalProgress = "${choice.name}: $done / $total")
+                            }
+                        }
+                    )
+                    reportsByChoice[choice] = report
+                } finally {
+                    if (!reuseCurrent) {
+                        try {
+                            engine.close()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
+            }
+
+            val primaryReport = reportsByChoice[activeChoice]
+                ?: reportsByChoice[DetectorModelChoice.EFFICIENTDET_LITE2]
+            val secondaryChoice = activeChoice.next()
+            val secondaryReport = reportsByChoice[secondaryChoice]
+            val allReports = listOfNotNull(
+                reportsByChoice[DetectorModelChoice.EFFICIENTDET_LITE2],
+                reportsByChoice[DetectorModelChoice.YOLO26N]
             )
+            val effReport = reportsByChoice[DetectorModelChoice.EFFICIENTDET_LITE2]
+            val yoloReport = reportsByChoice[DetectorModelChoice.YOLO26N]
+
             withContext(Dispatchers.Main) {
                 _uiState.update {
                     it.copy(
                         debugEvalRunning = false,
                         debugEvalProgress = "",
-                        debugEvalReport = report
+                        debugEvalReport = primaryReport,
+                        debugEvalSecondaryReport = secondaryReport,
+                        debugEvalReports = allReports
                     )
                 }
-                speak(
-                    PhraseBook.debugEvalSummary(
-                        evaluatedImages = report.evaluatedImages,
-                        avgLatencyMs = report.averageLatencyMs.roundToLong()
+                if (effReport != null && yoloReport != null) {
+                    speak(
+                        PhraseBook.debugDualEvalSummary(
+                            evaluatedImages = effReport.evaluatedImages,
+                            efficientDetAvgMs = effReport.averageLatencyMs.roundToLong(),
+                            yolo26AvgMs = yoloReport.averageLatencyMs.roundToLong()
+                        )
                     )
-                )
+                } else if (primaryReport != null) {
+                    speak(
+                        PhraseBook.debugEvalSummary(
+                            evaluatedImages = primaryReport.evaluatedImages,
+                            avgLatencyMs = primaryReport.averageLatencyMs.roundToLong()
+                        )
+                    )
+                }
             }
         }
     }

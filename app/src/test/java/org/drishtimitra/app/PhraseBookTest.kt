@@ -225,7 +225,19 @@ class PhraseBookTest {
             PhraseBook.sceneDebugButton.hi,
             PhraseBook.sceneDebugButton.en,
             PhraseBook.sceneDebugTitle.hi,
-            PhraseBook.sceneDebugTitle.en
+            PhraseBook.sceneDebugTitle.en,
+            PhraseBook.detectorModelLabel.hi,
+            PhraseBook.detectorModelLabel.en,
+            PhraseBook.modelSwitchedToEfficientDet.hi,
+            PhraseBook.modelSwitchedToEfficientDet.en,
+            PhraseBook.modelSwitchedToYolo26n.hi,
+            PhraseBook.modelSwitchedToYolo26n.en,
+            PhraseBook.yolo26AgplLicenseWarning.hi,
+            PhraseBook.yolo26AgplLicenseWarning.en,
+            PhraseBook.debugDualEvalSummary(0, 0L, 0L).hi,
+            PhraseBook.debugDualEvalSummary(0, 0L, 0L).en,
+            PhraseBook.debugDualEvalSummary(3, 28L, 42L).hi,
+            PhraseBook.debugDualEvalSummary(3, 28L, 42L).en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {

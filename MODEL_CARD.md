@@ -2,9 +2,11 @@
 
 ## Models
 
-### 1. Real-Time Object Detector (Bundled in APK)
+### 1. Real-Time Object Detectors (Bundled in APK, User-Selectable via `Detector` Interface)
 
-- **Name:** EfficientDet-Lite2 object detection, int8 quantized.
+#### 1a. EfficientDet-Lite2 (Default Detector)
+
+- **Name:** EfficientDet-Lite2 object detection, int8 quantized (`efficientdet_lite2_int8.tflite`).
 - **Architecture:** EfficientDet-Lite2 with a COCO classification head.
 - **Input:** RGB image, resized by the runtime to the model's expected input.
 - **Output:** Bounding boxes, class IDs, and confidence scores for 90 COCO
@@ -15,6 +17,26 @@
   `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite`
 - **Checksum (SHA-256):** `b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896`
 - **License:** Apache License 2.0.
+
+#### 1b. YOLO26n LiteRT FP16 (Second User-Selectable Detector)
+
+- **Name:** Ultralytics YOLO26n LiteRT FP16 (`yolo26n.tflite`).
+- **Architecture:** Ultralytics YOLO26 nano end-to-end (NMS-free one-to-one head) 80-class COCO object detector exported to Google LiteRT `.tflite` format via `litert-torch`.
+- **Input (inspected at runtime):** `FLOAT32` NCHW tensor of shape `[1, 3, 640, 640]` (planar RGB channels normalized to `[0.0, 1.0]`, prepared with aspect-ratio-preserving letterbox scaling and `rgb(114, 114, 114)` grey padding). `Yolo26DetectorEngine` inspects `interpreter.getInputTensor(0).shape()` and `interpreter.getOutputTensor(0).shape()` at runtime via `YoloTensorLayout.inspect(...)` rather than assuming fixed dimensions.
+- **Output (inspected at runtime):** `FLOAT32` tensor of shape `[1, 300, 6]` where each row is `[x1, y1, x2, y2, confidence, class_id]` in letterboxed `640x640` pixel coordinates. Because the runtime-inspected shape is `[1, 300, 6]` (`OutputFormat.END_TO_END_N_6`, `requiresNms == false`), post-processing un-letterboxes detections directly without redundant NMS; class-aware Non-Maximum Suppression (`YoloPostProcessor.applyClassAwareNms`) is executed only when the runtime output tensor is a dense anchor grid (`[1, 84, 8400]` or `[1, 8400, 84]`).
+- **Vocabulary Mapping:** Standard 0-indexed 80-class COCO IDs are mapped via `ObjectKind.fromCocoClassId(classId)` into the same 20 curated spoken indoor objects and `DetectionPolicy` / `AlertTracker` pipeline as EfficientDet-Lite2.
+- **Size:** 10,363,712 bytes.
+- **Runtime:** Google AI Edge LiteRT (`com.google.ai.edge.litert:litert:1.4.2`, Apache-2.0), CPU with XNNPACK delegate (`4` threads).
+- **Source:**
+  - LiteRT `.tflite` export (Arm / Ultralytics):
+    `https://huggingface.co/Arm/yolo26n-fp16-litert/resolve/main/yolo26n_conv2d_f16_weights.tflite`
+  - Upstream PyTorch weights (Ultralytics v8.4.0):
+    `https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt`
+- **Checksum (SHA-256):** `474db10fde475b40d5cd74901e36781d2a8df3597b1a8a9c6751e893a63d053b`
+- **License:** **GNU Affero General Public License v3.0 (AGPL-3.0)** (or a separate commercial Ultralytics Enterprise License).
+- **⚠️ CRITICAL COMMERCIAL & CLOSED-SOURCE RELEASE WARNING:**
+  > **Ultralytics YOLO26n is licensed under AGPL-3.0 unless a separate commercial license is obtained from Ultralytics.**
+  > **Unlike the rest of Drishti Mitra (which is Apache-2.0), bundling `app/src/main/assets/yolo26n.tflite` subjects any distributed binary containing it to AGPL-3.0 copyleft requirements. This model (`app/src/main/assets/yolo26n.tflite` and `DetectorModelChoice.YOLO26N`) MUST BE REMOVED before any commercial, proprietary, or closed-source release unless an Ultralytics Enterprise commercial license has been acquired.**
 
 ### 2. On-Demand Scene Explanation Vision-Language Model (User-Consented Install / Sideload)
 
@@ -116,13 +138,16 @@ been performed yet. The app ships no invented precision/recall figures.
 
 To run a real on-device evaluation in a debug build, use `DetectorEvaluator` (or
 launch the debug-only evaluation screen via
-`adb shell am start -n org.drishtimitra.app/.MainActivity --ez debug_eval true`)
-over a folder of labelled images placed in the app's external files directory
-(`Android/data/org.drishtimitra.app/files/eval_dataset`). The harness supports
-either an `annotations.csv` file (`filename,label,left,top,right,bottom` with
-normalized `[0,1]` coordinates matched at IoU >= 0.50) or per-class subfolders,
-and reports measured per-class precision, recall, and average latency on the
-device.
+`adb shell am start -n org.drishtimitra.app/.MainActivity --ez debug_eval true`
+or from Settings in a debug build) over a folder of labelled images placed in
+the app's external files directory
+(`Android/data/org.drishtimitra.app/files/eval_dataset`). The harness runs
+**both** `EfficientDet-Lite2` and `YOLO26n` sequentially on the current device,
+supporting either an `annotations.csv` file (`filename,label,left,top,right,bottom`
+with normalized `[0,1]` coordinates matched at IoU >= 0.50) or per-class
+subfolders (or a 3-frame live/synthetic latency benchmark if the folder is empty),
+and reports measured per-class precision, recall, and average/min/max latency
+for **both** models side by side.
 
 For Phase 4 Known People, the debug-only evaluation screen also includes
 `FaceEvaluator`, which evaluates False Accept Rate (FAR) and False Reject Rate
@@ -168,5 +193,11 @@ image or audio is stored. See [PRIVACY.md](PRIVACY.md) and
 
 ## License and attribution
 
-The bundled models are distributed under Apache 2.0 and the ML Kit Terms of
-Service. See [NOTICE](NOTICE) and [LICENSE](LICENSE).
+- `efficientdet_lite2_int8.tflite`, `blaze_face_short_range.tflite`, and
+  `gemma-4-E2B-it.litertlm` are distributed under Apache 2.0.
+- Bundled ML Kit Text Recognition models are distributed under the ML Kit Terms
+  of Service.
+- **`yolo26n.tflite` (Ultralytics YOLO26n) is licensed under AGPL-3.0** unless a
+  commercial license is obtained from Ultralytics, and **must be removed before
+  any commercial or closed-source release**.
+See [NOTICE](NOTICE) and [LICENSE](LICENSE).

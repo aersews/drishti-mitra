@@ -106,6 +106,37 @@ enum class ObjectKind(
             "vase" -> VASE
             else -> null
         }
+
+        /**
+         * Maps standard 0-indexed 80-class COCO class IDs (as used by Ultralytics YOLO
+         * models such as YOLO26n) to the curated indoor spoken vocabulary.
+         *
+         * Any COCO class ID outside this indoor list returns `null` so non-relevant
+         * classes (e.g. traffic light, sports ball, giraffe) are ignored.
+         */
+        fun fromCocoClassId(classId: Int): ObjectKind? = when (classId) {
+            0 -> PERSON
+            13 -> BENCH
+            24, 26, 28 -> BAG       // backpack (24), handbag (26), suitcase (28)
+            39 -> BOTTLE
+            40, 41 -> CUP           // wine glass (40), cup (41)
+            45 -> BOWL
+            56 -> CHAIR
+            57 -> SOFA              // couch / sofa (57)
+            58 -> PLANT             // potted plant (58)
+            59 -> BED
+            60 -> TABLE             // dining table (60)
+            61 -> TOILET
+            62 -> TV                // tv / tvmonitor (62)
+            63 -> LAPTOP
+            67 -> PHONE             // cell phone (67)
+            68, 69 -> OVEN          // microwave (68), oven (69)
+            71 -> SINK
+            72 -> FRIDGE            // refrigerator (72)
+            73 -> BOOK
+            75 -> VASE
+            else -> null
+        }
     }
 }
 

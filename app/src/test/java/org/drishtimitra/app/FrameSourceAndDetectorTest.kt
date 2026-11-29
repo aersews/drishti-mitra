@@ -200,4 +200,215 @@ class FrameSourceAndDetectorTest {
         phoneSource.close()
         assertEquals(null, phoneSource.snapshotLatestBitmap())
     }
+
+    @Test
+    fun `ObjectKind fromCocoClassId maps all 20 indoor classes and ignores non-indoor classes`() {
+        assertEquals(ObjectKind.PERSON, ObjectKind.fromCocoClassId(0))
+        assertEquals(ObjectKind.BENCH, ObjectKind.fromCocoClassId(13))
+        assertEquals(ObjectKind.BAG, ObjectKind.fromCocoClassId(24))
+        assertEquals(ObjectKind.BAG, ObjectKind.fromCocoClassId(26))
+        assertEquals(ObjectKind.BAG, ObjectKind.fromCocoClassId(28))
+        assertEquals(ObjectKind.BOTTLE, ObjectKind.fromCocoClassId(39))
+        assertEquals(ObjectKind.CUP, ObjectKind.fromCocoClassId(40))
+        assertEquals(ObjectKind.CUP, ObjectKind.fromCocoClassId(41))
+        assertEquals(ObjectKind.BOWL, ObjectKind.fromCocoClassId(45))
+        assertEquals(ObjectKind.CHAIR, ObjectKind.fromCocoClassId(56))
+        assertEquals(ObjectKind.SOFA, ObjectKind.fromCocoClassId(57))
+        assertEquals(ObjectKind.PLANT, ObjectKind.fromCocoClassId(58))
+        assertEquals(ObjectKind.BED, ObjectKind.fromCocoClassId(59))
+        assertEquals(ObjectKind.TABLE, ObjectKind.fromCocoClassId(60))
+        assertEquals(ObjectKind.TOILET, ObjectKind.fromCocoClassId(61))
+        assertEquals(ObjectKind.TV, ObjectKind.fromCocoClassId(62))
+        assertEquals(ObjectKind.LAPTOP, ObjectKind.fromCocoClassId(63))
+        assertEquals(ObjectKind.PHONE, ObjectKind.fromCocoClassId(67))
+        assertEquals(ObjectKind.OVEN, ObjectKind.fromCocoClassId(68))
+        assertEquals(ObjectKind.OVEN, ObjectKind.fromCocoClassId(69))
+        assertEquals(ObjectKind.SINK, ObjectKind.fromCocoClassId(71))
+        assertEquals(ObjectKind.FRIDGE, ObjectKind.fromCocoClassId(72))
+        assertEquals(ObjectKind.BOOK, ObjectKind.fromCocoClassId(73))
+        assertEquals(ObjectKind.VASE, ObjectKind.fromCocoClassId(75))
+
+        // Non-indoor COCO classes (bicycle=1, car=2, traffic light=9, dog=16, toothbrush=79) must be ignored
+        assertEquals(null, ObjectKind.fromCocoClassId(1))
+        assertEquals(null, ObjectKind.fromCocoClassId(2))
+        assertEquals(null, ObjectKind.fromCocoClassId(9))
+        assertEquals(null, ObjectKind.fromCocoClassId(16))
+        assertEquals(null, ObjectKind.fromCocoClassId(79))
+        assertEquals(null, ObjectKind.fromCocoClassId(-1))
+        assertEquals(null, ObjectKind.fromCocoClassId(99))
+    }
+
+    @Test
+    fun `YoloTensorLayout inspects NCHW end-to-end vs dense anchor shapes and sets requiresNms only when needed`() {
+        val e2eLayout = org.drishtimitra.app.vision.YoloTensorLayout.inspect(
+            inputShape = intArrayOf(1, 3, 640, 640),
+            outputShape = intArrayOf(1, 300, 6)
+        )
+        assertTrue(e2eLayout.isNchwInput)
+        assertEquals(3, e2eLayout.channels)
+        assertEquals(640, e2eLayout.inputHeight)
+        assertEquals(640, e2eLayout.inputWidth)
+        assertEquals(
+            org.drishtimitra.app.vision.YoloTensorLayout.OutputFormat.END_TO_END_N_6,
+            e2eLayout.outputFormat
+        )
+        assertFalse(e2eLayout.requiresNms)
+
+        val denseChannelsFirst = org.drishtimitra.app.vision.YoloTensorLayout.inspect(
+            inputShape = intArrayOf(1, 640, 640, 3),
+            outputShape = intArrayOf(1, 84, 8400)
+        )
+        assertFalse(denseChannelsFirst.isNchwInput)
+        assertEquals(3, denseChannelsFirst.channels)
+        assertEquals(640, denseChannelsFirst.inputHeight)
+        assertEquals(640, denseChannelsFirst.inputWidth)
+        assertEquals(
+            org.drishtimitra.app.vision.YoloTensorLayout.OutputFormat.DENSE_CHANNELS_FIRST,
+            denseChannelsFirst.outputFormat
+        )
+        assertTrue(denseChannelsFirst.requiresNms)
+
+        val denseAnchorsFirst = org.drishtimitra.app.vision.YoloTensorLayout.inspect(
+            inputShape = intArrayOf(1, 3, 640, 640),
+            outputShape = intArrayOf(1, 8400, 84)
+        )
+        assertTrue(denseAnchorsFirst.isNchwInput)
+        assertEquals(
+            org.drishtimitra.app.vision.YoloTensorLayout.OutputFormat.DENSE_ANCHORS_FIRST,
+            denseAnchorsFirst.outputFormat
+        )
+        assertTrue(denseAnchorsFirst.requiresNms)
+    }
+
+    @Test
+    fun `YoloPostProcessor letterbox NCHW preprocessing and end-to-end vs NMS decoding map back to source pixels`() {
+        val layoutE2E = org.drishtimitra.app.vision.YoloTensorLayout.inspect(
+            inputShape = intArrayOf(1, 3, 640, 640),
+            outputShape = intArrayOf(1, 300, 6)
+        )
+        // 4:3 source frame 640x480 -> scale=1.0, scaled=640x480, padLeft=0, padTop=80
+        val source = solidBitmap(Color.rgb(255, 0, 0), width = 640, height = 480)
+        val nchwBuffer = java.nio.ByteBuffer
+            .allocateDirect(3 * 640 * 640 * 4)
+            .order(java.nio.ByteOrder.nativeOrder())
+
+        val transform = org.drishtimitra.app.vision.YoloPostProcessor.preprocessLetterboxToFloatBuffer(
+            source = source,
+            layout = layoutE2E,
+            outBuffer = nchwBuffer
+        )
+        assertEquals(1.0f, transform.scale, 0.001f)
+        assertEquals(0.0f, transform.padLeft, 0.001f)
+        assertEquals(80.0f, transform.padTop, 0.001f)
+
+        val floatView = nchwBuffer.asFloatBuffer()
+        // Top padding row (y=10, x=10) should be grey 114/255 across R, G, B planes
+        val padIndex = 10 * 640 + 10
+        assertEquals(114f / 255f, floatView.get(padIndex), 0.01f)
+        // Active content row (y=200, x=320) should be pure red (R=1.0, G=0.0, B=0.0) in planar NCHW
+        val activeIndex = 200 * 640 + 320
+        val planeSize = 640 * 640
+        assertEquals(1.0f, floatView.get(activeIndex), 0.01f)
+        assertEquals(0.0f, floatView.get(planeSize + activeIndex), 0.01f)
+        assertEquals(0.0f, floatView.get(2 * planeSize + activeIndex), 0.01f)
+        source.recycle()
+
+        // End-to-end [1, 300, 6] output with a chair (classId=56) at letterboxed [200, 200, 440, 520]
+        // and an outdoor car (classId=2) that must be filtered out.
+        val e2eFloats = FloatArray(300 * 6)
+        // Row 0: Chair (class 56), conf 0.86
+        e2eFloats[0] = 200f
+        e2eFloats[1] = 200f
+        e2eFloats[2] = 440f
+        e2eFloats[3] = 520f
+        e2eFloats[4] = 0.86f
+        e2eFloats[5] = 56f
+        // Row 1: Car (class 2), conf 0.95 -> ignored because not in indoor vocabulary
+        e2eFloats[6] = 100f
+        e2eFloats[7] = 100f
+        e2eFloats[8] = 300f
+        e2eFloats[9] = 300f
+        e2eFloats[10] = 0.95f
+        e2eFloats[11] = 2f
+
+        val decodedE2E = org.drishtimitra.app.vision.YoloPostProcessor.decodeOutput(
+            outputFloats = e2eFloats,
+            layout = layoutE2E,
+            transform = transform,
+            scoreThreshold = 0.35f,
+            maxResults = 20
+        )
+        assertEquals(1, decodedE2E.size)
+        val (chairCandidate, chairPixelBox) = decodedE2E.first()
+        assertEquals(ObjectKind.CHAIR, chairCandidate.kind)
+        assertEquals(200f, chairPixelBox.left, 0.5f)
+        // Un-letterboxed y: 200 - padTop(80) = 120; 520 - padTop(80) = 440
+        assertEquals(120f, chairPixelBox.top, 0.5f)
+        assertEquals(440f, chairPixelBox.right, 0.5f)
+        assertEquals(440f, chairPixelBox.bottom, 0.5f)
+
+        // Verify conditional NMS when output format is DENSE_ANCHORS_FIRST [1, 10, 84]
+        val denseLayout = org.drishtimitra.app.vision.YoloTensorLayout.inspect(
+            inputShape = intArrayOf(1, 3, 640, 640),
+            outputShape = intArrayOf(1, 10, 84)
+        )
+        assertTrue(denseLayout.requiresNms)
+        val denseFloats = FloatArray(10 * 84)
+        // Anchor 0: Person (class 0) at cx=320, cy=320, w=200, h=300, score=0.91
+        denseFloats[0 * 84 + 0] = 320f
+        denseFloats[0 * 84 + 1] = 320f
+        denseFloats[0 * 84 + 2] = 200f
+        denseFloats[0 * 84 + 3] = 300f
+        denseFloats[0 * 84 + 4 + 0] = 0.91f
+        // Anchor 1: Overlapping duplicate Person (class 0) at cx=322, cy=322, w=200, h=300, score=0.75 -> suppressed by NMS
+        denseFloats[1 * 84 + 0] = 322f
+        denseFloats[1 * 84 + 1] = 322f
+        denseFloats[1 * 84 + 2] = 200f
+        denseFloats[1 * 84 + 3] = 300f
+        denseFloats[1 * 84 + 4 + 0] = 0.75f
+
+        val decodedDense = org.drishtimitra.app.vision.YoloPostProcessor.decodeOutput(
+            outputFloats = denseFloats,
+            layout = denseLayout,
+            transform = transform,
+            scoreThreshold = 0.35f,
+            maxResults = 20
+        )
+        assertEquals(1, decodedDense.size)
+        assertEquals(ObjectKind.PERSON, decodedDense.first().first.kind)
+        assertEquals(0.91f, decodedDense.first().first.confidence, 0.001f)
+    }
+
+    @Test
+    fun `ViewModel switches between EfficientDet-Lite2 and YOLO26n via settings and voice command and persists choice`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        app.getSharedPreferences("drishti_mitra_v2", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val vm1 = org.drishtimitra.app.ui.DrishtiViewModel(app)
+        assertEquals(
+            org.drishtimitra.app.vision.DetectorModelChoice.EFFICIENTDET_LITE2,
+            vm1.uiState.value.detectorModelChoice
+        )
+
+        // Voice command "switch model" / "मॉडल बदलो" switches to YOLO26n and persists
+        vm1.handleTranscript("switch model")
+        assertEquals(
+            org.drishtimitra.app.vision.DetectorModelChoice.YOLO26N,
+            vm1.uiState.value.detectorModelChoice
+        )
+
+        // Creating a fresh ViewModel instance remembers the persisted YOLO26n choice
+        val vm2 = org.drishtimitra.app.ui.DrishtiViewModel(app)
+        assertEquals(
+            org.drishtimitra.app.vision.DetectorModelChoice.YOLO26N,
+            vm2.uiState.value.detectorModelChoice
+        )
+
+        // Hindi voice command "मॉडल बदलो" toggles back to EfficientDet-Lite2
+        vm2.handleTranscript("मॉडल बदलो")
+        assertEquals(
+            org.drishtimitra.app.vision.DetectorModelChoice.EFFICIENTDET_LITE2,
+            vm2.uiState.value.detectorModelChoice
+        )
+    }
 }

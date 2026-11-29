@@ -136,10 +136,27 @@ object PhraseBook {
             )
         }
 
-    val modelSwitchedToFastDetector = SpokenText(
-        hi = "मॉडल बदला गया: तेज़ ऑब्जेक्ट डिटेक्टर (EfficientDet-Lite2) चालू है।",
-        en = "Model switched: Fast object detector (EfficientDet-Lite2) is active."
+    val detectorModelLabel = SpokenText(
+        hi = "ऑब्जेक्ट डिटेक्टर मॉडल",
+        en = "Object detector model"
     )
+
+    val modelSwitchedToEfficientDet = SpokenText(
+        hi = "डिटेक्टर बदला गया: EfficientDet-Lite2 चालू है।",
+        en = "Detector switched: EfficientDet-Lite2 is active."
+    )
+
+    val modelSwitchedToYolo26n = SpokenText(
+        hi = "डिटेक्टर बदला गया: YOLO26n चालू है।",
+        en = "Detector switched: YOLO26n is active."
+    )
+
+    val yolo26AgplLicenseWarning = SpokenText(
+        hi = "लाइसेंस चेतावनी: Ultralytics YOLO26n AGPL-3.0 के अंतर्गत है। किसी भी व्यावसायिक या क्लोज़्ड-सोर्स रिलीज़ से पहले इस मॉडल को हटाया जाना चाहिए।",
+        en = "License warning: Ultralytics YOLO26n is licensed under AGPL-3.0 unless a commercial license is used. This model must be removed before any commercial or closed-source release."
+    )
+
+    val modelSwitchedToFastDetector = modelSwitchedToEfficientDet
 
     val modelSwitchedToSceneVlm = SpokenText(
         hi = "मॉडल बदला गया: विस्तृत दृश्य मॉडल (Gemma 4 E2B) चालू है।",
@@ -206,7 +223,7 @@ object PhraseBook {
 
     // Debug-only evaluation harness labels (Hindi + English, never shown in release builds).
     val debugEvalTitle = SpokenText("डिबग मूल्यांकन", "Debug evaluation")
-    val debugEvalRun = SpokenText("मूल्यांकन चलाएँ", "Run evaluation")
+    val debugEvalRun = SpokenText("दोनों डिटेक्टर मॉडल का मूल्यांकन चलाएँ", "Run evaluation for both models")
     val debugEvalRunning = SpokenText("मूल्यांकन चल रहा है...", "Running evaluation...")
     val debugEvalNoImages = SpokenText(
         "फ़ोल्डर में कोई लेबल वाली तस्वीर नहीं मिली। कोई कृत्रिम संख्या नहीं दिखाई गई है।",
@@ -229,6 +246,15 @@ object PhraseBook {
                 en = "Evaluation complete. $evaluatedImages images evaluated. Average latency $avgLatencyMs milliseconds."
             )
         }
+
+    fun debugDualEvalSummary(
+        evaluatedImages: Int,
+        efficientDetAvgMs: Long,
+        yolo26AvgMs: Long
+    ): SpokenText = SpokenText(
+        hi = "दोनों मॉडल का मूल्यांकन पूरा हुआ। $evaluatedImages तस्वीरें। EfficientDet औसत $efficientDetAvgMs मिलीसेकंड, YOLO26n औसत $yolo26AvgMs मिलीसेकंड।",
+        en = "Both models evaluated on $evaluatedImages images. EfficientDet average latency $efficientDetAvgMs milliseconds, YOLO26n average latency $yolo26AvgMs milliseconds."
+    )
 
     fun debugFaceEvalSummary(probes: Int): SpokenText =
         if (probes <= 0) {

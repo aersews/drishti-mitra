@@ -52,6 +52,7 @@ import org.drishtimitra.app.ui.theme.Success
 import org.drishtimitra.app.ui.theme.SurfaceRaised
 import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.ui.theme.TextSecondary
+import org.drishtimitra.app.vision.DetectorModelChoice
 
 @Composable
 fun SettingsScreen(
@@ -61,6 +62,7 @@ fun SettingsScreen(
     onSetSpeed: (SpeechSpeed) -> Unit,
     onAutoAlerts: (Boolean) -> Unit,
     onVibration: (Boolean) -> Unit,
+    onSetDetectorModel: (DetectorModelChoice) -> Unit = {},
     onReplayTutorial: () -> Unit,
     onOpenPhoneSettings: () -> Unit,
     onOpenSpeechSettings: () -> Unit,
@@ -72,7 +74,8 @@ fun SettingsScreen(
     onOpenCaregiverMode: () -> Unit = {},
     onOpenVoiceDebug: () -> Unit = {},
     onOpenFaceDebug: () -> Unit = {},
-    onOpenSceneDebug: () -> Unit = {}
+    onOpenSceneDebug: () -> Unit = {},
+    onOpenDebugEvaluation: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -191,6 +194,42 @@ fun SettingsScreen(
                         checked = state.vibration,
                         onCheckedChange = onVibration,
                         testTag = "settings_vibration"
+                    )
+                }
+
+                SectionCard(
+                    borderColor = if (state.detectorModelChoice == DetectorModelChoice.YOLO26N) Amber else Border
+                ) {
+                    Text(
+                        text = PhraseBook.detectorModelLabel.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Amber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LanguageChip(
+                            label = "EfficientDet-Lite2",
+                            selected = state.detectorModelChoice == DetectorModelChoice.EFFICIENTDET_LITE2,
+                            testTag = "settings_detector_efficientdet_lite2",
+                            onClick = { onSetDetectorModel(DetectorModelChoice.EFFICIENTDET_LITE2) }
+                        )
+                        LanguageChip(
+                            label = "YOLO26n",
+                            selected = state.detectorModelChoice == DetectorModelChoice.YOLO26N,
+                            testTag = "settings_detector_yolo26n",
+                            onClick = { onSetDetectorModel(DetectorModelChoice.YOLO26N) }
+                        )
+                    }
+                    Text(
+                        text = state.detectorModelChoice.modelDescription,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.testTag("settings_active_detector_description")
+                    )
+                    Text(
+                        text = PhraseBook.yolo26AgplLicenseWarning.forLanguage(language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.detectorModelChoice == DetectorModelChoice.YOLO26N) Danger else TextSecondary,
+                        modifier = Modifier.testTag("settings_yolo26_license_warning")
                     )
                 }
 
@@ -358,7 +397,7 @@ fun SettingsScreen(
                         color = Info
                     )
                     Text(
-                        text = "EfficientDet-Lite2 · Gemma 4 E2B · ML Kit OCR · BlazeFace",
+                        text = "${state.detectorModelChoice.displayLabelEn} · Gemma 4 E2B · ML Kit OCR · BlazeFace",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )
@@ -484,6 +523,21 @@ fun SettingsScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
                 ) {
                     Text(PhraseBook.sceneDebugButton.forLanguage(language))
+                }
+
+                if (org.drishtimitra.app.BuildConfig.DEBUG) {
+                    OutlinedButton(
+                        onClick = onOpenDebugEvaluation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .testTag("settings_open_debug_eval"),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(2.dp, Info),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
+                    ) {
+                        Text(PhraseBook.debugEvalTitle.forLanguage(language))
+                    }
                 }
 
                 OutlinedButton(
