@@ -42,6 +42,14 @@ class CameraAnalyzer(
     @Volatile
     var isPaused: Boolean = false
 
+    /**
+     * Optional synchronous hook invoked for every incoming [VisionFrame] before
+     * [isPaused] checks. Used by [BenchmarkRunner] / QA soak runs to inspect
+     * real camera or replay frames while pausing normal alert announcements.
+     */
+    @Volatile
+    var rawFrameInterceptor: ((VisionFrame) -> Unit)? = null
+
     private var lastFrameAtNs = 0L
     private var smoothedFps = 0f
     private var lastErrorAtMs = 0L
@@ -77,6 +85,14 @@ class CameraAnalyzer(
     }
 
     internal fun consumeVisionFrame(frame: VisionFrame) {
+        val interceptor = rawFrameInterceptor
+        if (interceptor != null) {
+            try {
+                interceptor(frame)
+            } catch (t: Throwable) {
+                reportError(t, frame.timestampMs)
+            }
+        }
         if (isPaused) return
         val engine = engineProvider() ?: return
         val startNs = frame.timestampNs

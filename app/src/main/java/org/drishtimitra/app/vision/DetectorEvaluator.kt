@@ -2,22 +2,29 @@ package org.drishtimitra.app.vision
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
+import org.drishtimitra.app.domain.DistanceBand
 import org.drishtimitra.app.domain.NormalizedBox
 import org.drishtimitra.app.domain.ObjectKind
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * Ground-truth annotation for a single object in an evaluation image.
  * If [box] is null, evaluation falls back to image-level class presence for
- * that annotation.
+ * that annotation. [expectedDistance] is optional; when provided, distance-band
+ * accuracy is measured honestly over matched detections.
  */
 data class GroundTruthObject(
     val kind: ObjectKind,
-    val box: NormalizedBox? = null
+    val box: NormalizedBox? = null,
+    val expectedDistance: DistanceBand? = null
 )
 
 /**
@@ -66,7 +73,10 @@ data class EvaluationReport(
     val averageLatencyMs: Double,
     val minLatencyMs: Long,
     val maxLatencyMs: Long,
-    val perClass: Map<ObjectKind, ClassEvaluationMetrics>
+    val perClass: Map<ObjectKind, ClassEvaluationMetrics>,
+    val distanceBandEvaluated: Int = 0,
+    val distanceBandExactMatches: Int = 0,
+    val distanceBandWithinOneMatches: Int = 0
 ) {
     val totalTruePositives: Int
         get() = perClass.values.sumOf { it.truePositives }
@@ -88,18 +98,32 @@ data class EvaluationReport(
             val denom = totalTruePositives + totalFalseNegatives
             return if (denom > 0) totalTruePositives.toDouble() / denom else null
         }
+
+    val distanceBandExactAccuracy: Double?
+        get() = if (distanceBandEvaluated > 0) {
+            distanceBandExactMatches.toDouble() / distanceBandEvaluated
+        } else {
+            null
+        }
+
+    val distanceBandWithinOneAccuracy: Double?
+        get() = if (distanceBandEvaluated > 0) {
+            distanceBandWithinOneMatches.toDouble() / distanceBandEvaluated
+        } else {
+            null
+        }
 }
 
 /**
  * Debug-only evaluation harness that runs a [Detector] over a folder of
- * labelled images and reports per-class precision/recall and average inference
- * latency on the current device.
+ * labelled images and reports per-class precision/recall, distance-band accuracy,
+ * and average inference latency on the current device.
  *
  * Supported folder layouts:
  * 1. `<folder>/annotations.csv` with rows:
- *    `relative_image_path,label[,left,top,right,bottom]` (normalized [0,1] boxes)
+ *    `relative_image_path,label[,left,top,right,bottom[,distance_band]]` (normalized [0,1] boxes)
  * 2. Subfolder per class: `<folder>/<label>/<image>.jpg|png|webp`, with optional
- *    sidecar `<image>.txt` lines (`[label] left top right bottom` in [0,1]).
+ *    sidecar `<image>.txt` lines (`[label] left top right bottom [distance_band]` in [0,1]).
  */
 class DetectorEvaluator(
     private val iouThreshold: Float = DEFAULT_IOU_THRESHOLD,
@@ -134,7 +158,85 @@ class DetectorEvaluator(
                     kind.labelHi == cleaned
             }
         }
+
+        fun parseDistanceBand(raw: String?): DistanceBand? {
+            val cleaned = raw?.trim().orEmpty()
+            if (cleaned.isEmpty()) return null
+            val norm = cleaned.lowercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
+            return when (norm) {
+                "very_close", "veryclose", "1m", "बहुत_पास" -> DistanceBand.VERY_CLOSE
+                "close", "2m", "पास" -> DistanceBand.CLOSE
+                "nearby", "a_little_far", "little_far", "थोड़ी_दूर" -> DistanceBand.NEARBY
+                "far", "3m", "दूर" -> DistanceBand.FAR
+                else -> DistanceBand.entries.firstOrNull { band ->
+                    band.name.equals(cleaned, ignoreCase = true) ||
+                        band.labelEn.equals(cleaned, ignoreCase = true) ||
+                        band.labelHi == cleaned
+                }
+            }
+        }
+
+        fun exportReportsToJson(
+            reports: List<EvaluationReport>,
+            deviceManufacturer: String = Build.MANUFACTURER.orEmpty(),
+            deviceModel: String = Build.MODEL.orEmpty(),
+            androidRelease: String = Build.VERSION.RELEASE.orEmpty(),
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): String {
+            val root = JSONObject()
+            root.put("deviceManufacturer", deviceManufacturer)
+            root.put("deviceModel", deviceModel)
+            root.put("androidRelease", androidRelease)
+            root.put("sdkInt", sdkInt)
+            root.put("generatedAtEpochMs", System.currentTimeMillis())
+
+            val array = JSONArray()
+            for (report in reports) {
+                val obj = JSONObject()
+                obj.put("modelId", report.modelId)
+                obj.put("modelDescription", report.modelDescription)
+                obj.put("datasetPath", report.datasetPath)
+                obj.put("evaluatedImages", report.evaluatedImages)
+                obj.put("skippedImages", report.skippedImages)
+                obj.put("averageLatencyMs", report.averageLatencyMs)
+                obj.put("minLatencyMs", report.minLatencyMs)
+                obj.put("maxLatencyMs", report.maxLatencyMs)
+                obj.put("totalTruePositives", report.totalTruePositives)
+                obj.put("totalFalsePositives", report.totalFalsePositives)
+                obj.put("totalFalseNegatives", report.totalFalseNegatives)
+                obj.put("microPrecision", report.microPrecision ?: JSONObject.NULL)
+                obj.put("microRecall", report.microRecall ?: JSONObject.NULL)
+                obj.put("distanceBandEvaluated", report.distanceBandEvaluated)
+                obj.put("distanceBandExactMatches", report.distanceBandExactMatches)
+                obj.put("distanceBandWithinOneMatches", report.distanceBandWithinOneMatches)
+                obj.put("distanceBandExactAccuracy", report.distanceBandExactAccuracy ?: JSONObject.NULL)
+                obj.put("distanceBandWithinOneAccuracy", report.distanceBandWithinOneAccuracy ?: JSONObject.NULL)
+
+                val perClassJson = JSONObject()
+                for ((kind, metric) in report.perClass) {
+                    val mObj = JSONObject()
+                    mObj.put("labelEn", kind.labelEn)
+                    mObj.put("labelHi", kind.labelHi)
+                    mObj.put("truePositives", metric.truePositives)
+                    mObj.put("falsePositives", metric.falsePositives)
+                    mObj.put("falseNegatives", metric.falseNegatives)
+                    mObj.put("precision", metric.precision ?: JSONObject.NULL)
+                    mObj.put("recall", metric.recall ?: JSONObject.NULL)
+                    perClassJson.put(kind.name, mObj)
+                }
+                obj.put("perClass", perClassJson)
+                array.put(obj)
+            }
+            root.put("reports", array)
+            return root.toString(2)
+        }
     }
+
+    private data class DistanceMatchCounter(
+        var evaluated: Int = 0,
+        var exactMatches: Int = 0,
+        var withinOneMatches: Int = 0
+    )
 
     /**
      * Discovers labelled images from [folder] and runs [detector] over every
@@ -156,7 +258,7 @@ class DetectorEvaluator(
 
     /**
      * Runs [detector] over an explicit list of [LabelledImageSample]s and
-     * computes per-class precision, recall, and latency.
+     * computes per-class precision, recall, distance-band accuracy, and latency.
      */
     fun evaluateSamples(
         datasetPath: String,
@@ -167,6 +269,7 @@ class DetectorEvaluator(
         val tpByClass = IntArray(ObjectKind.entries.size)
         val fpByClass = IntArray(ObjectKind.entries.size)
         val fnByClass = IntArray(ObjectKind.entries.size)
+        val distanceCounter = DistanceMatchCounter()
 
         var evaluated = 0
         var skipped = 0
@@ -202,7 +305,8 @@ class DetectorEvaluator(
                     groundTruth = sample.groundTruth,
                     tpByClass = tpByClass,
                     fpByClass = fpByClass,
-                    fnByClass = fnByClass
+                    fnByClass = fnByClass,
+                    distanceCounter = distanceCounter
                 )
             } finally {
                 bitmap.recycle()
@@ -240,7 +344,10 @@ class DetectorEvaluator(
             averageLatencyMs = avgLatencyMs,
             minLatencyMs = if (evaluated > 0) minLatencyMs else 0L,
             maxLatencyMs = if (evaluated > 0) maxLatencyMs else 0L,
-            perClass = perClass
+            perClass = perClass,
+            distanceBandEvaluated = distanceCounter.evaluated,
+            distanceBandExactMatches = distanceCounter.exactMatches,
+            distanceBandWithinOneMatches = distanceCounter.withinOneMatches
         )
     }
 
@@ -298,7 +405,13 @@ class DetectorEvaluator(
             } else {
                 null
             }
-            grouped.getOrPut(relPath) { mutableListOf() }.add(GroundTruthObject(kind, box))
+            val expectedDistance = when {
+                parts.size >= 7 -> parseDistanceBand(parts[6])
+                parts.size == 3 -> parseDistanceBand(parts[2])
+                else -> null
+            }
+            grouped.getOrPut(relPath) { mutableListOf() }
+                .add(GroundTruthObject(kind, box, expectedDistance))
         }
 
         return grouped.mapNotNull { (relPath, gtList) ->
@@ -319,18 +432,41 @@ class DetectorEvaluator(
             if (line.isEmpty() || line.startsWith("#")) return@forEachLine
             val tokens = line.split(Regex("\\s+"))
             when {
-                tokens.size >= 5 -> {
+                tokens.size >= 6 -> {
                     val kind = parseLabel(tokens[0]) ?: defaultKind
                     val box = parseNormalizedBox(tokens[1], tokens[2], tokens[3], tokens[4])
-                    list += GroundTruthObject(kind, box)
+                    val dist = parseDistanceBand(tokens[5])
+                    list += GroundTruthObject(kind, box, dist)
+                }
+                tokens.size == 5 -> {
+                    val kind = parseLabel(tokens[0])
+                    if (kind != null) {
+                        val box = parseNormalizedBox(tokens[1], tokens[2], tokens[3], tokens[4])
+                        list += GroundTruthObject(kind, box)
+                    } else {
+                        val box = parseNormalizedBox(tokens[0], tokens[1], tokens[2], tokens[3])
+                        val dist = parseDistanceBand(tokens[4])
+                        list += GroundTruthObject(defaultKind, box, dist)
+                    }
                 }
                 tokens.size == 4 -> {
                     val box = parseNormalizedBox(tokens[0], tokens[1], tokens[2], tokens[3])
                     list += GroundTruthObject(defaultKind, box)
                 }
-                tokens.size == 1 -> {
+                tokens.size == 2 -> {
                     val kind = parseLabel(tokens[0]) ?: defaultKind
-                    list += GroundTruthObject(kind, null)
+                    val dist = parseDistanceBand(tokens[1])
+                    list += GroundTruthObject(kind, null, dist)
+                }
+                tokens.size == 1 -> {
+                    val kind = parseLabel(tokens[0])
+                    if (kind != null) {
+                        list += GroundTruthObject(kind, null)
+                    } else {
+                        parseDistanceBand(tokens[0])?.let { dist ->
+                            list += GroundTruthObject(defaultKind, null, dist)
+                        }
+                    }
                 }
             }
         }
@@ -361,7 +497,8 @@ class DetectorEvaluator(
         groundTruth: List<GroundTruthObject>,
         tpByClass: IntArray,
         fpByClass: IntArray,
-        fnByClass: IntArray
+        fnByClass: IntArray,
+        distanceCounter: DistanceMatchCounter
     ) {
         for (kind in ObjectKind.entries) {
             val predsForKind = predictions
@@ -390,6 +527,16 @@ class DetectorEvaluator(
                     if (bestIdx >= 0) {
                         matchedGt[bestIdx] = true
                         tp++
+                        val expectedDist = gtWithBoxes[bestIdx].expectedDistance
+                        if (expectedDist != null) {
+                            distanceCounter.evaluated++
+                            if (pred.distance == expectedDist) {
+                                distanceCounter.exactMatches++
+                                distanceCounter.withinOneMatches++
+                            } else if (abs(pred.distance.urgency - expectedDist.urgency) <= 1) {
+                                distanceCounter.withinOneMatches++
+                            }
+                        }
                     } else {
                         fp++
                     }
@@ -408,7 +555,22 @@ class DetectorEvaluator(
                 tpByClass[kind.ordinal] += tp
                 fpByClass[kind.ordinal] += fp
                 fnByClass[kind.ordinal] += fn
+
+                if (predCount == 1 && gtCount == 1) {
+                    val expectedDist = gtForKind.first().expectedDistance
+                    if (expectedDist != null) {
+                        val pred = predsForKind.first()
+                        distanceCounter.evaluated++
+                        if (pred.distance == expectedDist) {
+                            distanceCounter.exactMatches++
+                            distanceCounter.withinOneMatches++
+                        } else if (abs(pred.distance.urgency - expectedDist.urgency) <= 1) {
+                            distanceCounter.withinOneMatches++
+                        }
+                    }
+                }
             }
         }
     }
 }
+

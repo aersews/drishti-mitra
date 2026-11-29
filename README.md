@@ -41,7 +41,7 @@ app can honestly measure.
   takes a copied `Bitmap` snapshot from `FrameSource.snapshotLatestBitmap()`,
   pauses automatic detector alerts (and announces that they are paused), and
   runs an on-device vision-language model (`gemma-4-E2B-it.litertlm`, Apache-2.0)
-  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`,
+  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`,
   using `EngineConfig(..., maxNumTokens = 2048, visionBackend = Backend.GPU())`
   with automatic CPU fallback and `Contents.of(Content.ImageBytes(...), Content.Text(...))`).
   The prompt is grounded with the detector's current confirmed objects
@@ -163,6 +163,12 @@ app can honestly measure.
 - **Privacy:** the app has no `INTERNET` permission, saves no full camera frames
   or audio, and stores preferences and opt-in encrypted face embeddings locally
   on the device only.
+- **Release QA & Diagnostic Tooling:**
+  - **Device Self-Test Screen (`SelfTestScreen`):** single-button sequential check verifying permissions, Hindi/English TTS, speech recognition & offline packs, asset SHA-256 digests vs `MODEL_CARD.md`, warm-up runs on `EfficientDet-Lite2`, `YOLO26n`, BlazeFace, ML Kit OCR, Scene VLM, AndroidKeyStore AES-GCM round-trip, free RAM, and thermal state—speaking pass/fail counts and naming the exact fix for any failure.
+  - **Benchmark & Soak Runner (`BenchmarkScreen`):** measures `N=300` live frames for both `EfficientDet-Lite2` and `YOLO26n` (average/p95 latency, effective FPS, peak heap/native memory, temp delta, thermal transitions) plus `10-min` battery-drop and `30-min` stress soak runs, exporting JSON + screenshot-ready tables with device model and Android version.
+  - **Repeatable Video Replay Demo Mode (`VideoReplayFrameSource`):** replays a local demo `.mp4` through the standard `FrameSource` pipeline via `ACTION_OPEN_DOCUMENT` (zero storage permissions) so live demos and regression checks are repeatable; see [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+  - **Dataset Validation & Evaluation (`scripts/generate_eval_report.py`):** extends `DetectorEvaluator` with normalized distance-band accuracy (exact & ±1 band) on Indian indoor/outdoor scenes and renders Markdown tables strictly from real device exports (zero synthetic numbers).
+  - See [TESTING.md](TESTING.md) (test matrix, defect list, and dependency/model license audit) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 ## What it detects
 
@@ -363,7 +369,7 @@ main UI screens.
    - **Source:** `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
    - **License:** Apache 2.0.
    - **SHA-256:** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
-   - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.10.2`.
+   - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.16.1`.
    - **Evaluation status and failure modes:** see [MODEL_CARD.md](MODEL_CARD.md).
 
 ## Privacy details

@@ -1,8 +1,10 @@
 package org.drishtimitra.app
 
 import android.Manifest
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -32,6 +34,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.drishtimitra.app.speech.SpeechController
+import org.drishtimitra.app.ui.BenchmarkScreen
 import org.drishtimitra.app.ui.CaregiverScreen
 import org.drishtimitra.app.ui.DebugEvaluationScreen
 import org.drishtimitra.app.ui.DrishtiViewModel
@@ -41,9 +44,11 @@ import org.drishtimitra.app.ui.OnboardingScreen
 import org.drishtimitra.app.ui.PermissionScreen
 import org.drishtimitra.app.ui.SceneDebugScreen
 import org.drishtimitra.app.ui.Screen
+import org.drishtimitra.app.ui.SelfTestScreen
 import org.drishtimitra.app.ui.SettingsScreen
 import org.drishtimitra.app.ui.VoiceDebugScreen
 import org.drishtimitra.app.ui.theme.DrishtiTheme
+import org.drishtimitra.app.vision.BenchmarkRunner
 
 class MainActivity : ComponentActivity() {
 
@@ -63,6 +68,8 @@ class MainActivity : ComponentActivity() {
         val launchDebugVoice = intent?.getBooleanExtra("debug_voice", false) == true
         val launchDebugFace = intent?.getBooleanExtra("debug_face", false) == true
         val launchDebugScene = intent?.getBooleanExtra("debug_scene", false) == true
+        val launchSelfTest = intent?.getBooleanExtra("debug_self_test", false) == true
+        val launchBenchmark = intent?.getBooleanExtra("debug_benchmark", false) == true
         val evalDirExtra = if (BuildConfig.DEBUG) intent?.getStringExtra("eval_dir") else null
         setContent {
             DrishtiTheme {
@@ -71,6 +78,8 @@ class MainActivity : ComponentActivity() {
                     launchDebugVoice = launchDebugVoice,
                     launchDebugFace = launchDebugFace,
                     launchDebugScene = launchDebugScene,
+                    launchSelfTest = launchSelfTest,
+                    launchBenchmark = launchBenchmark,
                     debugEvalDir = evalDirExtra,
                     registerVolumeUpPushToTalk = { handler ->
                         volumeUpPushToTalkHandler = handler
@@ -103,6 +112,8 @@ fun DrishtiApp(
     launchDebugVoice: Boolean = false,
     launchDebugFace: Boolean = false,
     launchDebugScene: Boolean = false,
+    launchSelfTest: Boolean = false,
+    launchBenchmark: Boolean = false,
     debugEvalDir: String? = null,
     registerVolumeUpPushToTalk: (((() -> Boolean)?) -> Unit)? = null
 ) {
@@ -141,8 +152,12 @@ fun DrishtiApp(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         viewModel.setMicPermission(hasMic, announceIfDenied = !hasMic)
-        if (hasMic && pendingVoice) {
-            viewModel.startVoiceCommand()
+        if (hasMic) {
+            if (pendingVoice) {
+                viewModel.startVoiceCommand()
+            } else if (viewModel.registrationStateMachine.isActive) {
+                viewModel.resumeRegistrationListeningAfterPermission()
+            }
         }
         pendingVoice = false
     }
@@ -152,6 +167,14 @@ fun DrishtiApp(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.importSceneModelFromUri(uri)
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.startVideoReplay(uri)
         }
     }
 
@@ -200,26 +223,51 @@ fun DrishtiApp(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                    PackageManager.PERMISSION_GRANTED
-                val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-                hasCamera = camera
-                hasMic = mic
-                viewModel.setCameraPermission(camera)
-                viewModel.setMicPermission(mic)
-                viewModel.refreshSceneModelStatus()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+                    val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    hasCamera = camera
+                    hasMic = mic
+                    viewModel.setCameraPermission(camera)
+                    viewModel.setMicPermission(mic)
+                    viewModel.refreshSceneModelStatus()
+                }
+                Lifecycle.Event.ON_PAUSE -> viewModel.onHostPause()
+                Lifecycle.Event.ON_STOP -> viewModel.onHostStop()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    DisposableEffect(context) {
+        val appContext = context.applicationContext
+        val memCallback = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                viewModel.onTrimMemory(level)
+            }
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                viewModel.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            }
+        }
+        appContext.registerComponentCallbacks(memCallback)
+        onDispose { appContext.unregisterComponentCallbacks(memCallback) }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.setCameraPermission(hasCamera)
         viewModel.setMicPermission(hasMic)
-        if (launchDebugScene) {
+        if (launchSelfTest) {
+            viewModel.openSelfTest()
+        } else if (launchBenchmark) {
+            viewModel.openBenchmark()
+        } else if (launchDebugScene) {
             viewModel.openSceneDebug()
         } else if (launchDebugFace) {
             viewModel.openFaceDebug()
@@ -233,6 +281,24 @@ fun DrishtiApp(
     LaunchedEffect(state.screen) {
         if (state.screen == Screen.MAIN && !hasCamera && !requestedCamera) {
             requestCamera()
+        }
+    }
+
+    LaunchedEffect(state.micPermissionRequestTrigger) {
+        if (state.micPermissionRequestTrigger > 0) {
+            val micGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            hasMic = micGranted
+            if (micGranted) {
+                viewModel.setMicPermission(true)
+                if (viewModel.registrationStateMachine.isActive) {
+                    viewModel.resumeRegistrationListeningAfterPermission()
+                }
+            } else {
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -291,8 +357,11 @@ fun DrishtiApp(
             onOpenPhoneSettings = { openAppSettings(context, context.packageName) },
             onOpenSpeechSettings = { openSpeechSettings(context) },
             onGrantSceneModelConsent = viewModel::grantSceneModelDownloadConsent,
+            onSetSceneVlmChoice = viewModel::setSceneVlmChoice,
+            onSetAutoReleaseSceneModel = viewModel::setAutoReleaseSceneModelAfterUse,
+            onDeleteSceneModel = viewModel::deleteInstalledSceneModel,
             onOpenSceneModelBrowserDownload = {
-                openModelDownloadInBrowser(context, org.drishtimitra.app.vision.SceneModelStore.MODEL_SOURCE_URL)
+                openModelDownloadInBrowser(context, state.sceneVlmChoice.downloadUrl)
             },
             onSelectSceneModelFile = {
                 try {
@@ -308,7 +377,16 @@ fun DrishtiApp(
             onOpenVoiceDebug = viewModel::openVoiceDebug,
             onOpenFaceDebug = viewModel::openFaceDebug,
             onOpenSceneDebug = viewModel::openSceneDebug,
-            onOpenDebugEvaluation = { viewModel.openDebugEvaluation() }
+            onOpenDebugEvaluation = { viewModel.openDebugEvaluation() },
+            onOpenSelfTest = viewModel::openSelfTest,
+            onOpenBenchmark = viewModel::openBenchmark,
+            onPickDemoVideo = {
+                try {
+                    videoPickerLauncher.launch(arrayOf("video/*"))
+                } catch (_: Throwable) {
+                }
+            },
+            onStopDemoVideo = viewModel::stopVideoReplay
         )
 
         Screen.CAREGIVER -> CaregiverScreen(
@@ -365,9 +443,41 @@ fun DrishtiApp(
             reports = state.debugEvalReports,
             faceEvalFolderPath = state.debugFaceEvalFolderPath,
             faceEvalReport = state.debugFaceEvalReport,
+            exportPathText = state.debugEvalExportPath,
             onRunEvaluation = { viewModel.runDebugEvaluation() },
             onRunFaceEvaluation = { viewModel.runDebugFaceEvaluation() },
+            onExportReports = viewModel::exportDebugEvalReports,
             onBack = viewModel::closeDebugEvaluation
+        )
+
+        Screen.SELF_TEST -> SelfTestScreen(
+            language = state.spokenLanguage,
+            isRunning = state.selfTestRunning,
+            checks = state.selfTestChecks,
+            report = state.selfTestReport,
+            onRunSelfTest = viewModel::runSelfTest,
+            onBack = viewModel::closeSelfTest
+        )
+
+        Screen.BENCHMARK -> BenchmarkScreen(
+            language = state.spokenLanguage,
+            cameraPermission = hasCamera,
+            analyzer = viewModel.cameraAnalyzer,
+            isRunning = state.benchmarkRunning,
+            progressText = state.benchmarkProgressText,
+            detectorResults = state.benchmarkDetectorResults,
+            soakResults = state.benchmarkSoakResults,
+            exportPathText = state.benchmarkExportPath,
+            onRun300FrameBenchmark = { viewModel.run300FrameBenchmark() },
+            onRun10MinSoak = {
+                viewModel.runSoakTest(BenchmarkRunner.SOAK_10_MIN_SECONDS, "10-Min Soak")
+            },
+            onRun30MinSoak = {
+                viewModel.runSoakTest(BenchmarkRunner.SOAK_30_MIN_SECONDS, "30-Min Stress Soak")
+            },
+            onCancelRun = viewModel::cancelBenchmark,
+            onExportResults = viewModel::exportBenchmarkResults,
+            onBack = viewModel::closeBenchmark
         )
     }
 }

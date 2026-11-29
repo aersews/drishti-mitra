@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -66,12 +67,18 @@ class SpeechController(
         val onDeviceRecognitionAvailable: Boolean
     )
 
+    data class TtsDiagnostics(
+        val ttsReady: Boolean,
+        val hindiAvailable: Boolean,
+        val englishAvailable: Boolean
+    )
+
     companion object {
         const val ERROR_RECOGNIZER_UNAVAILABLE = -100
         const val ERROR_LANGUAGE_PACK_MISSING = -101
         const val VOICE_TAG = "DrishtiVoice"
         private const val TAG = "DrishtiSpeech"
-        private const val POST_TTS_STOP_DELAY_MS = 65L
+        private const val POST_TTS_STOP_DELAY_MS = 180L
         private val HINDI = Locale.forLanguageTag("hi-IN")
         private val ENGLISH = Locale.forLanguageTag("en-IN")
 
@@ -143,6 +150,7 @@ class SpeechController(
                 tts?.stop()
             } catch (_: Throwable) {
             }
+            lastTtsEndedAtMs = SystemClock.elapsedRealtime()
             setSpeaking(false)
         }
     }
@@ -178,6 +186,7 @@ class SpeechController(
     private var ttsFocusHeld = false
     private var micFocusHeld = false
     private var utteranceSeq = 0
+    private var lastTtsEndedAtMs = 0L
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
@@ -223,6 +232,39 @@ class SpeechController(
             onDeviceRecognitionAvailable = onDeviceAvailable
         )
     }
+
+    fun checkTtsDiagnostics(): TtsDiagnostics {
+        val engine = tts
+        if (!ttsReady || engine == null) {
+            return TtsDiagnostics(
+                ttsReady = false,
+                hindiAvailable = false,
+                englishAvailable = false
+            )
+        }
+        val hiResult = try {
+            engine.isLanguageAvailable(HINDI)
+        } catch (_: Throwable) {
+            TextToSpeech.LANG_NOT_SUPPORTED
+        }
+        val enResult = try {
+            engine.isLanguageAvailable(ENGLISH)
+        } catch (_: Throwable) {
+            TextToSpeech.LANG_NOT_SUPPORTED
+        }
+        val hiOk = hindiAvailable || isLangAvailableCode(hiResult)
+        val enOk = isLangAvailableCode(enResult)
+        return TtsDiagnostics(
+            ttsReady = true,
+            hindiAvailable = hiOk,
+            englishAvailable = enOk
+        )
+    }
+
+    private fun isLangAvailableCode(code: Int): Boolean =
+        code == TextToSpeech.LANG_AVAILABLE ||
+            code == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+            code == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
@@ -343,6 +385,9 @@ class SpeechController(
             tts?.stop()
         } catch (_: Throwable) {
         }
+        if (wasSpeaking || speaking) {
+            lastTtsEndedAtMs = SystemClock.elapsedRealtime()
+        }
         abandonTtsFocus()
         if (speaking) {
             speaking = false
@@ -435,6 +480,7 @@ class SpeechController(
             activeUtteranceId = null
             if (interrupted) {
                 utteranceQueue.clear()
+                lastTtsEndedAtMs = SystemClock.elapsedRealtime()
                 setSpeaking(false)
                 return@post
             }
@@ -443,6 +489,7 @@ class SpeechController(
                 val next = utteranceQueue.removeFirst()
                 dispatchSingleUtterance(engine, next.text, next.language)
             } else {
+                lastTtsEndedAtMs = SystemClock.elapsedRealtime()
                 setSpeaking(false)
             }
         }
@@ -484,16 +531,26 @@ class SpeechController(
                 return@post
             }
 
-            // If TTS was actively speaking, wait 65ms so the audio HAL closes the TTS output stream
-            // before opening the microphone capture stream.
+            // Wait long enough after TTS stops or finishes so the audio HAL releases the
+            // output stream cleanly before opening microphone capture.
+            val msSinceTtsEnded = if (lastTtsEndedAtMs > 0L) {
+                (SystemClock.elapsedRealtime() - lastTtsEndedAtMs).coerceAtLeast(0L)
+            } else {
+                POST_TTS_STOP_DELAY_MS
+            }
+            val delayMs = if (wasTtsSpeaking) {
+                POST_TTS_STOP_DELAY_MS
+            } else {
+                (POST_TTS_STOP_DELAY_MS - msSinceTtsEnded).coerceIn(0L, POST_TTS_STOP_DELAY_MS)
+            }
             val startAction = Runnable {
                 pendingStartRunnable = null
                 launchRecognizerOnMainThread(language, availability)
             }
             pendingStartRunnable = startAction
-            if (wasTtsSpeaking) {
-                Log.d(VOICE_TAG, "TTS was speaking; delaying mic open by ${POST_TTS_STOP_DELAY_MS}ms")
-                mainHandler.postDelayed(startAction, POST_TTS_STOP_DELAY_MS)
+            if (delayMs > 0L) {
+                Log.d(VOICE_TAG, "Waiting ${delayMs}ms after TTS before opening mic")
+                mainHandler.postDelayed(startAction, delayMs)
             } else {
                 startAction.run()
             }
@@ -502,7 +559,8 @@ class SpeechController(
 
     private fun launchRecognizerOnMainThread(
         language: AppLanguage,
-        availability: AvailabilityStatus
+        availability: AvailabilityStatus,
+        isRetryAttempt: Boolean = false
     ) {
         // Double-check TTS is silent before opening the mic
         if (speaking) {
@@ -511,11 +569,19 @@ class SpeechController(
 
         val sessionId = ++listenSessionSeq
         activeListenSessionId = sessionId
+        var latestPartialCandidates: List<String> = emptyList()
 
         requestMicFocus()
 
         try {
-            val speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            val speechRecognizer = if (!availability.recognitionAvailable &&
+                availability.onDeviceRecognitionAvailable &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(appContext)
+            }
             recognizer = speechRecognizer
             speechRecognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
@@ -562,6 +628,37 @@ class SpeechController(
                     val errName = errorCodeToName(error)
                     Log.w(VOICE_TAG, "Recognizer error: $errName (session=$sessionId, lang=${language.tag})")
                     cleanupRecognizerAsync()
+
+                    if (
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                        latestPartialCandidates.isNotEmpty()
+                    ) {
+                        Log.d(VOICE_TAG, "Using partial STT results on $errName: $latestPartialCandidates")
+                        listener.onRecognizerStateChanged(
+                            state = VoiceRecognizerState.COMPLETED,
+                            recognitionAvailable = availability.recognitionAvailable,
+                            onDeviceAvailable = availability.onDeviceRecognitionAvailable
+                        )
+                        listener.onTranscriptCandidates(latestPartialCandidates)
+                        return
+                    }
+
+                    if (
+                        !isRetryAttempt &&
+                        language == AppLanguage.HINDI &&
+                        error in listOf(12, 13, 14, ERROR_LANGUAGE_PACK_MISSING)
+                    ) {
+                        Log.w(VOICE_TAG, "Hindi STT unavailable ($errName) -> retrying once with en-IN")
+                        mainHandler.postDelayed({
+                            launchRecognizerOnMainThread(
+                                language = AppLanguage.ENGLISH,
+                                availability = availability,
+                                isRetryAttempt = true
+                            )
+                        }, 100L)
+                        return
+                    }
+
                     val errorState = when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> VoiceRecognizerState.PERMISSION_DENIED
                         12, 13, 14, ERROR_LANGUAGE_PACK_MISSING -> VoiceRecognizerState.LANGUAGE_PACK_MISSING
@@ -578,11 +675,16 @@ class SpeechController(
                 override fun onResults(results: Bundle?) {
                     if (activeListenSessionId != sessionId) return
                     activeListenSessionId = null
-                    val candidates = results
+                    val finalCandidates = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.map { it.trim() }
                         ?.filter { it.isNotEmpty() }
                         .orEmpty()
+                    val candidates = if (finalCandidates.isNotEmpty()) {
+                        finalCandidates
+                    } else {
+                        latestPartialCandidates
+                    }
                     Log.d(VOICE_TAG, "onResults (session=$sessionId, count=${candidates.size}, top='${candidates.firstOrNull().orEmpty()}')")
                     cleanupRecognizerAsync()
                     if (candidates.isEmpty()) {
@@ -605,7 +707,19 @@ class SpeechController(
                     }
                 }
 
-                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (activeListenSessionId != sessionId) return
+                    val partials = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    if (partials.isNotEmpty()) {
+                        latestPartialCandidates = partials
+                        Log.d(VOICE_TAG, "onPartialResults (session=$sessionId, partials=$partials)")
+                    }
+                }
+
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
 
@@ -614,17 +728,18 @@ class SpeechController(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.tag)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
-                // Only force EXTRA_PREFER_OFFLINE when Android 12+ reports on-device recognition is available;
-                // otherwise forcing EXTRA_PREFER_OFFLINE on devices without an offline pack causes immediate failure.
-                if (availability.onDeviceRecognitionAvailable) {
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                }
+                // Do NOT force EXTRA_PREFER_OFFLINE globally: isOnDeviceRecognitionAvailable()
+                // returns true if any on-device engine exists (e.g. en-US), even when hi-IN
+                // offline packs are absent, which would fail hi-IN with ERROR_LANGUAGE_UNAVAILABLE.
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             }
             Log.d(
                 VOICE_TAG,
-                "Starting SpeechRecognizer (session=$sessionId, lang=${language.tag}, preferOffline=${availability.onDeviceRecognitionAvailable})"
+                "Starting SpeechRecognizer (session=$sessionId, lang=${language.tag}, retry=$isRetryAttempt)"
             )
             speechRecognizer.startListening(intent)
             setListening(true)
@@ -733,8 +848,9 @@ class SpeechController(
 
     private fun requestTtsFocus() {
         if (ttsFocusHeld) return
+        val manager = audioManager ?: return
         val result = try {
-            audioManager.requestAudioFocus(ttsFocusRequest)
+            manager.requestAudioFocus(ttsFocusRequest)
         } catch (_: Throwable) {
             AudioManager.AUDIOFOCUS_REQUEST_FAILED
         }
@@ -744,7 +860,7 @@ class SpeechController(
     private fun abandonTtsFocus() {
         if (!ttsFocusHeld) return
         try {
-            audioManager.abandonAudioFocusRequest(ttsFocusRequest)
+            audioManager?.abandonAudioFocusRequest(ttsFocusRequest)
         } catch (_: Throwable) {
         }
         ttsFocusHeld = false
@@ -752,8 +868,9 @@ class SpeechController(
 
     private fun requestMicFocus() {
         if (micFocusHeld) return
+        val manager = audioManager ?: return
         val result = try {
-            audioManager.requestAudioFocus(micFocusRequest)
+            manager.requestAudioFocus(micFocusRequest)
         } catch (_: Throwable) {
             AudioManager.AUDIOFOCUS_REQUEST_FAILED
         }
@@ -764,7 +881,7 @@ class SpeechController(
     private fun abandonMicFocus() {
         if (!micFocusHeld) return
         try {
-            audioManager.abandonAudioFocusRequest(micFocusRequest)
+            audioManager?.abandonAudioFocusRequest(micFocusRequest)
         } catch (_: Throwable) {
         }
         micFocusHeld = false

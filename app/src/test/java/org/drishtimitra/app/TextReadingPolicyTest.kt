@@ -161,4 +161,34 @@ class TextReadingPolicyTest {
         flat.recycle()
         sharp.recycle()
     }
+
+    @Test
+    fun sharpEmptyImageReturnsNoTextFoundAndOcrThrowReturnsFailure() {
+        val sharp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until 48) {
+                for (x in 0 until 48) {
+                    setPixel(x, y, if (((x / 2) + (y / 2)) % 2 == 0) Color.WHITE else Color.BLACK)
+                }
+            }
+        }
+        val emptyOcr = object : OcrEngine {
+            override suspend fun recognizeLines(bitmap: Bitmap): List<RawTextLine> = emptyList()
+            override fun close() = Unit
+        }
+        val failingOcr = object : OcrEngine {
+            override suspend fun recognizeLines(bitmap: Bitmap): List<RawTextLine> {
+                throw IllegalStateException("Simulated OCR backend failure")
+            }
+            override fun close() = Unit
+        }
+
+        runBlocking {
+            val emptyRes = MlKitTextReader(emptyOcr).readText(sharp, AppLanguage.HINDI)
+            assertTrue(emptyRes is TextReadResult.NoTextFound)
+
+            val failRes = MlKitTextReader(failingOcr).readText(sharp, AppLanguage.ENGLISH)
+            assertTrue(failRes is TextReadResult.Failure)
+        }
+        sharp.recycle()
+    }
 }

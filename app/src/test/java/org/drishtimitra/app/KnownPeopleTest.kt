@@ -385,13 +385,24 @@ class KnownPeopleTest {
         smInterrupt.cancelAndDiscard()
         assertTrue(interruptBuffer.all { it == 0f })
         assertTrue(smInterrupt.state is FaceRegistrationStateMachine.State.Idle)
+
+        // Case 6: Unrecognized transcript in AwaitYesNo retries once before declining safely
+        val smRetry = FaceRegistrationStateMachine(targetEmbeddingsCount = 1, stepTimeoutMs = 10_000L)
+        val retryCand = candidate1.copy(trackKey = "track-G", embedding = emb5, collectedEmbeddings = listOf(emb5))
+        smRetry.considerUnknownFace(retryCand, nowMs = 70_000L)
+        val firstUnclear = smRetry.onVoiceTranscript("unrecognized mumble", nowMs = 71_000L)
+        assertTrue(firstUnclear is FaceRegistrationStateMachine.Transition.SpeakAndListen)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_YES_NO, smRetry.stage)
+        val thenYes = smRetry.onVoiceTranscript("हाँ सेव करो", nowMs = 72_000L)
+        assertTrue(thenYes is FaceRegistrationStateMachine.Transition.SpeakAndListen)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_NAME, smRetry.stage)
     }
 
     @Test
     fun `face pipeline runner runs detector when embedder is missing and flags embedderMissing`() {
         val fakeDetector = object : org.drishtimitra.app.vision.FaceDetectorEngine {
             override val modelDescription: String = "FakeFaceDetector"
-            override fun detectFaces(bitmap: Bitmap): List<DetectedFace> = listOf(clearFace())
+            override fun detectFaces(frameBitmap: Bitmap): List<DetectedFace> = listOf(clearFace())
             override fun close() = Unit
         }
         val missingEmbedder = org.drishtimitra.app.vision.UnconfiguredCommercialFaceEmbedder()
@@ -545,6 +556,41 @@ class KnownPeopleTest {
             emptyDir.deleteRecursively()
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `unknown and borderline face fixtures are never announced as any enrolled person name`() {
+        val tracker = KnownPersonTracker(requiredConsecutiveFrames = 3)
+        val rahulVec = unitVec(8, 0)
+        val priyaVec = unitVec(8, 1)
+        val people = listOf(
+            RegisteredPerson("p1", "राहुल", listOf(rahulVec), 100L),
+            RegisteredPerson("p2", "प्रिया", listOf(priyaVec), 100L)
+        )
+
+        // Borderline vector (~0.60 cosine similarity with राहुल, well below 0.72 threshold)
+        val subThresholdVec = FaceMatchingPolicy.l2Normalize(floatArrayOf(0.60f, 0f, 0.80f, 0f, 0f, 0f, 0f, 0f))
+        // Orthogonal stranger
+        val strangerVec = unitVec(8, 6)
+        // Tied vector equally similar to राहुल and प्रिया (~0.707 each, margin = 0.0 < 0.08)
+        val tiedVec = FaceMatchingPolicy.l2Normalize(floatArrayOf(0.707f, 0.707f, 0f, 0f, 0f, 0f, 0f, 0f))
+
+        for ((idx, vec) in listOf(subThresholdVec, strangerVec, tiedVec).withIndex()) {
+            val faceBox = clearFace(left = 0.35f, top = 0.25f, right = 0.65f, bottom = 0.60f)
+            repeat(5) { step ->
+                val snap = tracker.ingest(
+                    observations = listOf(EmbeddedFaceObservation(faceBox, vec)),
+                    registeredPeople = people,
+                    nowMs = (idx * 20_000L) + step * 700L
+                )
+                assertTrue(
+                    "Unknown/borderline fixture #$idx must NEVER announce a known name",
+                    snap.announcements.isEmpty()
+                )
+                assertNull(snap.lastMatchedPersonName)
+            }
+            tracker.clear()
         }
     }
 }

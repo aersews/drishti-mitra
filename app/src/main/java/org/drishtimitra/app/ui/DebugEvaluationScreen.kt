@@ -72,8 +72,10 @@ fun DebugEvaluationScreen(
     reports: List<EvaluationReport> = emptyList(),
     faceEvalFolderPath: String = "",
     faceEvalReport: FaceEvaluationReport? = null,
+    exportPathText: String = "",
     onRunEvaluation: () -> Unit,
     onRunFaceEvaluation: () -> Unit = {},
+    onExportReports: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -146,6 +148,11 @@ fun DebugEvaluationScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary,
                         modifier = Modifier.testTag("debug_eval_folder_path")
+                    )
+                    Text(
+                        text = "annotations.csv: filename,label,left,top,right,bottom[,distance_band (VERY_CLOSE|CLOSE|NEARBY|FAR)]",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
                     )
                     if (isRunning && progressText.isNotBlank()) {
                         Text(
@@ -224,6 +231,29 @@ fun DebugEvaluationScreen(
                             }
                         }
 
+                        OutlinedButton(
+                            onClick = onExportReports,
+                            enabled = !isRunning,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("debug_eval_export_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(2.dp, Info),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
+                        ) {
+                            Text(PhraseBook.qaExportJsonButton.forLanguage(language))
+                        }
+
+                        if (exportPathText.isNotBlank()) {
+                            Text(
+                                text = exportPathText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Success,
+                                modifier = Modifier.testTag("debug_eval_export_path")
+                            )
+                        }
+
                         allReports.forEachIndexed { index, modelReport ->
                             val latencyTag = if (index == 0) {
                                 "debug_eval_latency_summary"
@@ -259,6 +289,18 @@ fun DebugEvaluationScreen(
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Distance-band accuracy: Exact %s · ±1 band %s (%d labelled)",
+                                        formatRatio(modelReport.distanceBandExactAccuracy),
+                                        formatRatio(modelReport.distanceBandWithinOneAccuracy),
+                                        modelReport.distanceBandEvaluated
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Amber,
+                                    modifier = Modifier.testTag("debug_eval_distance_${modelReport.modelId}")
                                 )
                             }
 

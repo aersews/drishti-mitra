@@ -79,7 +79,8 @@ class FaceRegistrationStateMachine(
             val initialEmbedding: FloatArray,
             val thumbnailJpeg: ByteArray?,
             val askedAtMs: Long,
-            val preCollectedEmbeddings: List<FloatArray> = emptyList()
+            val preCollectedEmbeddings: List<FloatArray> = emptyList(),
+            val attempt: Int = 1
         ) : State {
             override val stage: Stage = Stage.AWAIT_YES_NO
         }
@@ -428,9 +429,18 @@ class FaceRegistrationStateMachine(
                     }
                     else -> {
                         // Repeat yes/no instruction once; if still unclear, cancel safely.
-                        rememberDeclinedPerson(current.trackKey, current.initialEmbedding)
-                        zeroAndDiscardCurrentState("unrecognized response in AwaitYesNo")
-                        Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
+                        if (current.attempt < 2) {
+                            state = current.copy(attempt = current.attempt + 1, askedAtMs = nowMs)
+                            recordStage(Stage.AWAIT_YES_NO, "retry yes/no attempt=${current.attempt + 1}")
+                            Transition.SpeakAndListen(
+                                prompt = PhraseBook.faceRegisterYesNoRetry,
+                                shouldStartListening = true
+                            )
+                        } else {
+                            rememberDeclinedPerson(current.trackKey, current.initialEmbedding)
+                            zeroAndDiscardCurrentState("unrecognized response in AwaitYesNo")
+                            Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
+                        }
                     }
                 }
             }

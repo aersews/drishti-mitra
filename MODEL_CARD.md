@@ -40,16 +40,25 @@
 
 ### 2. On-Demand Scene Explanation Vision-Language Model (User-Consented Install / Sideload)
 
-- **Name:** Gemma 4 E2B Instruction-Tuned LiteRT-LM (`gemma-4-E2B-it.litertlm`).
-- **Architecture:** Multimodal Gemma 4 (effective 2B parameters) with vision encoder packaged in `.litertlm` format.
-- **Input:** Latest camera analysis frame snapshot (`Bitmap` copied from `FrameSource.snapshotLatestBitmap()`, encoded as PNG bytes in memory) + grounded text prompt containing current detector results (`TrackedObject` label, direction, and coarse distance band).
-- **Output:** Short, plain-language scene description in Hindi (`hi-IN`) or English (`en-IN`), streamed sentence by sentence to TTS and filtered by `SceneSafetySanitizer`.
-- **Size:** 2,588,147,712 bytes (~2.58 GB; not bundled in the APK).
-- **Runtime:** Google AI Edge LiteRT-LM Android SDK (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`), CPU backend.
-- **Source:** LiteRT Community model distribution on Hugging Face:
-  `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
-- **Checksum (SHA-256):** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
-- **License:** Apache License 2.0 (commercial-use and Apache-2.0 compatible; selected over `gemma-3n-E2B-it-litert-lm` because Gemma 3n uses Google's gated custom Gemma Terms of Use, whereas `gemma-4-E2B-it-litert-lm` is published under Apache-2.0. Sideloaded `gemma-3n-E2B-it-int4.litertlm` files in `files/models/` are also recognized if manually placed by a developer).
+Drishti Mitra supports two **Apache-2.0** `.litertlm` vision-language models selectable in Settings:
+
+- **Compact Low-RAM Option (Default on 6–8 GB RAM phones such as Samsung Galaxy F15): `SmolVLM2-500M.litertlm`**
+  - **Architecture:** SigLIP vision encoder + pixel-shuffle connector + SmolLM2-360M text decoder (`~500M` multimodal parameters) packaged in `.litertlm` format.
+  - **Size:** ~363 MB (not bundled in the APK).
+  - **Source:** `https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm`
+  - **License:** Apache License 2.0 (commercial closed-source safe; preferred over `FastVLM-0.5B` which uses non-commercial Apple Research terms).
+  - **Language & Memory:** English-primary responses; needs `>= 550 MB` free RAM cold / `>= 2.8 GB` total device RAM.
+
+- **High-RAM Bilingual Option (12 GB+ RAM recommended): Gemma 4 E2B Instruction-Tuned LiteRT-LM (`gemma-4-E2B-it.litertlm`)**
+  - **Architecture:** Multimodal Gemma 4 (effective 2B parameters) with vision encoder packaged in `.litertlm` format.
+  - **Input:** Latest camera analysis frame snapshot (`Bitmap` copied from `FrameSource.snapshotLatestBitmap()`, downscaled to max `384px` and encoded as PNG bytes in memory) + grounded text prompt containing current detector results (`TrackedObject` label, direction, and coarse distance band).
+  - **Output:** Short, plain-language scene description in Hindi (`hi-IN`) or English (`en-IN`), streamed sentence by sentence to TTS and filtered by `SceneSafetySanitizer`.
+  - **Size:** 2,588,147,712 bytes (~2.58 GB; not bundled in the APK).
+  - **Source:** LiteRT Community model distribution on Hugging Face:
+    `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
+  - **Checksum (SHA-256):** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
+  - **License:** Apache License 2.0 (commercial-use and Apache-2.0 compatible; selected over `gemma-3n-E2B-it-litert-lm` because Gemma 3n uses Google's gated custom Gemma Terms of Use, whereas `gemma-4-E2B-it-litert-lm` is published under Apache-2.0. Sideloaded `gemma-3n-E2B-it-int4.litertlm` files in `files/models/` are also recognized if manually placed by a developer).
+  - **Runtime & Stability:** Google AI Edge LiteRT-LM Android SDK (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`), running `Backend.CPU()` for both decoder and vision encoder (`maxNumTokens = 1024`) to prevent ARM Mali OpenCL driver crashes and automatically unmapping the native `Engine` after inference on `< 10 GB` RAM phones before CameraX resumes.
 
 ### 3. On-Demand Devanagari & Latin Text Recognition (Bundled in APK)
 
@@ -133,41 +142,33 @@ An automatic spoken warning requires two observations or a score of at least
 
 ## Accuracy and evaluation status
 
-No independent mAP evaluation of this quantized model on Bihar households has
-been performed yet. The app ships no invented precision/recall figures.
+No independent mAP or real-device benchmark evaluation on Indian households/streets has been performed yet because this environment has no physical Android device. **The app and docs ship zero synthetic precision/recall, FPS, latency, battery, or memory numbers.**
 
-To run a real on-device evaluation in a debug build, use `DetectorEvaluator` (or
-launch the debug-only evaluation screen via
-`adb shell am start -n org.drishtimitra.app/.MainActivity --ez debug_eval true`
-or from Settings in a debug build) over a folder of labelled images placed in
-the app's external files directory
-(`Android/data/org.drishtimitra.app/files/eval_dataset`). The harness runs
-**both** `EfficientDet-Lite2` and `YOLO26n` sequentially on the current device,
-supporting either an `annotations.csv` file (`filename,label,left,top,right,bottom`
-with normalized `[0,1]` coordinates matched at IoU >= 0.50) or per-class
-subfolders (or a 3-frame live/synthetic latency benchmark if the folder is empty),
-and reports measured per-class precision, recall, and average/min/max latency
-for **both** models side by side.
+To run real on-device QA & accuracy evaluation:
 
-For Phase 4 Known People, the debug-only evaluation screen also includes
-`FaceEvaluator`, which evaluates False Accept Rate (FAR) and False Reject Rate
-(FRR) over a local folder of consented test photos placed under
-`Android/data/org.drishtimitra.app/files/face_eval_dataset/` (`enrolled/<person>/`
-and `probes/<person_or_unknown>/`) at the configured cosine similarity threshold
-(`0.72`) and second-best margin (`0.08`).
+1. **In-App Self-Test (`SelfTestScreen` / `--ez debug_self_test true`):**
+   - Sequentially checks runtime permissions, Hindi/English TTS, SpeechRecognizer & offline pack readiness, asset existence and SHA-256 digests against the exact checksums above, warm-up inference on both `EfficientDet-Lite2` and `YOLO26n`, BlazeFace + face embedder readiness, Scene VLM (`SmolVLM2-500M` / `Gemma 4 E2B`) availability, bundled ML Kit OCR warm-up, Keystore AES-GCM encryption round-trip, and available RAM / thermal status.
+2. **In-App Live Camera Benchmark & Soak Mode (`BenchmarkScreen` / `--ez debug_benchmark true`):**
+   - Runs `N = 300` live camera (or active `VideoReplayFrameSource`) frames sequentially through **both** `EfficientDet-Lite2` and `YOLO26n`, reporting average & p95 latency, effective FPS, peak JVM/native heap MB, battery temperature delta, and thermal state transitions.
+   - Includes `10-Minute Soak` (battery drop %) and `30-Minute Stress Soak` (crashes, main-thread stalls `> 500 ms`, memory growth MB), exporting timestamped `benchmark_*.json` + screenshot-ready text tables under `Android/data/org.drishtimitra.app/files/benchmarks/` with device manufacturer, model, and Android version.
+3. **Debug Folder Evaluation Harness (`DebugEvaluationScreen` / `--ez debug_eval true`):**
+   - Evaluates a user-supplied folder of labelled Indian indoor/outdoor scenes placed in `Android/data/org.drishtimitra.app/files/eval_dataset`:
+     - **`annotations.csv`:** `filename,label,left,top,right,bottom[,distance_band]` (normalized `[0.0, 1.0]` boxes matched at IoU >= 0.50; optional 7th column `distance_band` in `very_close | close | nearby | far` or `0.5m | 1m | 2m | 4m | 6m`).
+     - **Per-class subfolders:** `<dataset>/<class_name>/*.jpg` with optional `.txt` sidecars (`left top right bottom [distance_band]` or `class left top right bottom [distance_band]`).
+   - Computes per-class TP/FP/FN, precision, recall, latency stats, **exact distance-band accuracy**, and **±1 distance-band accuracy** for both `EfficientDet-Lite2` and `YOLO26n`, exporting `eval_report_*.json`.
+   - Validate folders or render Markdown evaluation/benchmark tables locally with zero synthetic figures using `scripts/generate_eval_report.py`.
+4. **Known People FAR/FRR Harness (`FaceEvaluator`):**
+   - Debug-only evaluation over local consented test folders under `Android/data/org.drishtimitra.app/files/face_eval_dataset/` (`enrolled/<person>/` and `probes/<person_or_unknown>/`) at cosine similarity threshold `0.72` and margin `0.08`.
 
-Before field use, evaluate on a held-out set of real rooms with:
+Before field use, evaluate on a held-out set of real Indian indoor/outdoor scenes with:
 
-- at least 300 images across home, classroom, corridor, and shop environments;
-- tape-measured distances at 1 m, 2 m, and 3 m;
+- at least 300 images across home, classroom, corridor, market/shop, and outdoor entrance environments;
+- tape-measured ground-truth distance bands (`very_close`, `close`, `nearby`, `far`) at 1 m, 2 m, 3 m, and 5 m;
 - daytime, evening, and low-light conditions;
 - partial occlusion and cluttered floors;
-- separate counts for false “very close” warnings and missed floor obstacles.
+- separate counts for false "very close" warnings and missed floor obstacles.
 
-The app's own unit tests cover the spatial policy, distance estimators,
-frame source & stationary throttling, evaluation harness, temporal filter,
-language copy, model SHA-256 verification, Known People matching/registration/
-encryption/PIN lockout, and screen flow, but not field model accuracy.
+The app's automated unit & Robolectric suites (`:app:testDebugUnitTest`) verify spatial policy, distance estimators, frame source & stationary throttling, evaluation harness (including distance bands and JSON export), alert anti-chatter, voice command parsing/error mapping, registration state machine, AES-GCM store, PBKDF2 PIN lockout, scene safety post-filter, OCR policy, settings persistence, lifecycle resilience, manifest privacy, accessibility semantics/touch targets, and 500-step ViewModel fuzz stability—but not live device performance or field accuracy (`NEEDS-DEVICE`).
 
 ## Failure modes
 
@@ -193,8 +194,8 @@ image or audio is stored. See [PRIVACY.md](PRIVACY.md) and
 
 ## License and attribution
 
-- `efficientdet_lite2_int8.tflite`, `blaze_face_short_range.tflite`, and
-  `gemma-4-E2B-it.litertlm` are distributed under Apache 2.0.
+- `efficientdet_lite2_int8.tflite`, `blaze_face_short_range.tflite`,
+  `SmolVLM2-500M.litertlm`, and `gemma-4-E2B-it.litertlm` are distributed under Apache 2.0.
 - Bundled ML Kit Text Recognition models are distributed under the ML Kit Terms
   of Service.
 - **`yolo26n.tflite` (Ultralytics YOLO26n) is licensed under AGPL-3.0** unless a

@@ -89,6 +89,7 @@ object VoiceCommandMatcher {
     private val DESCRIBE_PHRASES = listOf(
         "describe scene", "describe around me", "describe", "explain scene",
         "what is ahead", "whats ahead", "what is around me", "around me", "look ahead",
+        "what is in front", "whats in front", "in front of me",
         "aas paas", "aas-paas", "aaspas", "samne kya hai", "mere aas paas",
         "drishya batao", "drishya samjhao", "scene batao",
         "आस-पास", "आस पास", "आसपास", "मेरे आस", "सामने क्या", "आस पास बताओ",
@@ -123,15 +124,18 @@ object VoiceCommandMatcher {
     )
 
     private val YES_PHRASES = listOf(
-        "yes", "yeah", "yep", "sure", "ok", "okay", "correct", "right", "affirmative",
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "affirmative",
+        "save", "save it", "save data", "register", "add",
         "haan", "han", "ha", "haan ji", "hanji", "bilkul", "sahi", "sahi hai", "theek hai",
-        "हाँ", "हा", "हां", "हाँ जी", "हां जी", "जी हाँ", "जी", "बिल्कुल", "सही", "सही है", "ठीक है", "यस"
+        "हाँ", "हा", "हां", "हाँ जी", "हां जी", "जी हाँ", "जी", "बिल्कुल", "सही", "सही है",
+        "ठीक", "ठीक है", "अच्छा", "जरूर", "ज़रूर",
+        "यस", "येस", "यास", "सेव", "सेव करो", "जोड़ो", "जोड़ दो", "रजिस्टर"
     )
 
     private val NO_PHRASES = listOf(
-        "no", "nope", "nah", "not now", "wrong", "incorrect", "negative",
+        "no", "nope", "nah", "not now", "wrong", "incorrect", "negative", "skip", "dont save", "don't save",
         "nahi", "nahin", "naheen", "nahee", "na", "nahi ji", "galat", "abhi nahi",
-        "नहीं", "नही", "ना", "नहीं जी", "गलत", "अभी नहीं", "नो"
+        "नहीं", "नही", "ना", "नहीं जी", "गलत", "अभी नहीं", "नो", "मत जोड़ो", "मत सेव करो", "रहने दो", "छोड़ो"
     )
 
     private val DONT_ASK_TODAY_PHRASES = listOf(
@@ -161,11 +165,13 @@ object VoiceCommandMatcher {
         val normalized = normalize(transcript)
         if (normalized.isEmpty()) return VoiceCommand.Unrecognized(transcript)
 
-        // 1. Check specific privacy/face commands first so they are not shadowed by shorter words
+        // 1. Check specific privacy/face commands first so they are not shadowed by shorter words.
+        // Destructive "delete everyone" MUST match explicitly (allowFuzzy = false) so phrases like
+        // "राहुल को भूल जाओ" cannot fuzzy-match "सबको भूल जाओ".
         if (matchesPhraseList(normalized, TURN_OFF_FACE_PHRASES, allowFuzzy = true)) {
             return VoiceCommand.TurnOffFaceRecognition
         }
-        if (matchesPhraseList(normalized, DELETE_EVERYONE_PHRASES, allowFuzzy = true)) {
+        if (matchesPhraseList(normalized, DELETE_EVERYONE_PHRASES, allowFuzzy = false)) {
             return VoiceCommand.DeleteEveryone
         }
         PhraseBook.parseForgetPersonCommand(transcript)?.let { name ->
@@ -241,9 +247,24 @@ object VoiceCommandMatcher {
 
     private fun matchesExactOrFuzzyShort(normalized: String, phrases: List<String>): Boolean {
         val tokens = normalized.split(' ').filter { it.isNotEmpty() }
+        val checkingYes = phrases === YES_PHRASES
+        val hasNegation = checkingYes && (
+            tokens.any {
+                it in setOf("no", "not", "nope", "nah", "nahi", "nahin", "nahee", "naheen", "dont", "mat", "नहीं", "नही", "ना", "मत")
+            } || normalized.contains("don t")
+        )
+        if (hasNegation) return false
         for (phrase in phrases) {
             val p = normalize(phrase)
-            if (normalized == p || normalized.startsWith("$p ")) {
+            if (p.isEmpty()) continue
+            if (normalized == p || normalized.startsWith("$p ") || normalized.endsWith(" $p")) {
+                return true
+            }
+            val pTokens = p.split(' ').filter { it.isNotEmpty() }
+            if (pTokens.size == 1 && tokens.contains(p)) {
+                return true
+            }
+            if (pTokens.size > 1 && normalized.contains(p)) {
                 return true
             }
             if (tokens.size == 1 && p.length >= 3 && normalized.length >= 3) {

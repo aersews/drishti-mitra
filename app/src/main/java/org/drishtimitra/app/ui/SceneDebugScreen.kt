@@ -5,10 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -54,6 +58,7 @@ fun SceneDebugScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState())
                 .testTag("scene_debug_screen"),
@@ -239,7 +244,7 @@ fun SceneDebugScreen(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(64.dp)
+                        .heightIn(min = 64.dp)
                         .testTag("scene_debug_run_button")
                 ) {
                     Text(
@@ -257,7 +262,7 @@ fun SceneDebugScreen(
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(64.dp)
+                        .heightIn(min = 64.dp)
                         .testTag("scene_debug_cancel_button")
                 ) {
                     Text(
@@ -271,7 +276,7 @@ fun SceneDebugScreen(
                 onClick = onToggleSpokenDiagnostics,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .heightIn(min = 60.dp)
                     .testTag("scene_debug_toggle_spoken_stages")
             ) {
                 Text(
@@ -289,7 +294,7 @@ fun SceneDebugScreen(
                 onClick = onToggleSimulatedRunner,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .heightIn(min = 60.dp)
                     .testTag("scene_debug_toggle_simulated_runner")
             ) {
                 Text(
@@ -307,7 +312,7 @@ fun SceneDebugScreen(
                 onClick = onOpenModelSetup,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .heightIn(min = 60.dp)
                     .testTag("scene_debug_open_model_setup")
             ) {
                 Text(
@@ -327,7 +332,7 @@ fun SceneDebugScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .heightIn(min = 64.dp)
                     .testTag("scene_debug_back_button")
             ) {
                 Text(

@@ -104,4 +104,65 @@ class AlertTrackerTest {
         assertNull(tracker.ingest(listOf(chair), 1_400L).alert)
         assertNotNull(tracker.ingest(listOf(chair), 1_600L).alert)
     }
+
+    @Test
+    fun `very close path obstacle ahead takes priority over further and side objects`() {
+        val tracker = AlertTracker()
+        val sideFarTable = detection(
+            kind = ObjectKind.TABLE,
+            centerX = 0.85f,
+            bottom = 0.72f,
+            distance = DistanceBand.NEARBY,
+            path = true
+        )
+        val aheadVeryCloseChair = detection(
+            kind = ObjectKind.CHAIR,
+            centerX = 0.50f,
+            bottom = 0.94f,
+            distance = DistanceBand.VERY_CLOSE,
+            path = true
+        )
+        val nonPathBottle = detection(
+            kind = ObjectKind.BOTTLE,
+            centerX = 0.50f,
+            bottom = 0.65f,
+            distance = DistanceBand.FAR,
+            path = false
+        )
+
+        val candidates = listOf(nonPathBottle, sideFarTable, aheadVeryCloseChair)
+        assertNull(tracker.ingest(candidates, 1_000L).alert)
+        val second = tracker.ingest(candidates, 1_200L)
+        assertNotNull(second.alert)
+        assertEquals(ObjectKind.CHAIR, second.alert?.kind)
+        assertEquals(Direction.AHEAD, second.alert?.direction)
+        assertEquals(DistanceBand.VERY_CLOSE, second.alert?.distance)
+    }
+
+    @Test
+    fun `alerts produce quiet hindi and english phrases per distance band`() {
+        val tracker = AlertTracker()
+        val closePerson = org.drishtimitra.app.domain.TrackedObject(
+            key = "PERSON:AHEAD",
+            kind = ObjectKind.PERSON,
+            confidence = 0.9f,
+            box = NormalizedBox(0.35f, 0.25f, 0.65f, 0.88f),
+            direction = Direction.AHEAD,
+            distance = DistanceBand.CLOSE,
+            isPathObstacle = true,
+            hits = 3,
+            isConfirmed = true
+        )
+        val spokenClose = org.drishtimitra.app.domain.PhraseBook.alert(closePerson)
+        org.junit.Assert.assertTrue(spokenClose.hi.contains("व्यक्ति"))
+        org.junit.Assert.assertTrue(spokenClose.hi.contains("पास"))
+        org.junit.Assert.assertTrue(spokenClose.en.contains("Person", ignoreCase = true))
+        org.junit.Assert.assertTrue(spokenClose.en.contains("close", ignoreCase = true))
+
+        val stopPerson = closePerson.copy(distance = DistanceBand.VERY_CLOSE)
+        val spokenStop = org.drishtimitra.app.domain.PhraseBook.alert(stopPerson)
+        org.junit.Assert.assertTrue(spokenStop.hi.contains("रुकें"))
+        org.junit.Assert.assertTrue(spokenStop.en.contains("Stop"))
+        assertEquals(0, tracker.current(0L).size)
+    }
 }

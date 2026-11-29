@@ -198,6 +198,41 @@ class EncryptedFaceStore(
                 JvmAesGcmCipher()
             }
         }
+
+        /**
+         * Non-destructive AES-256-GCM read/write verification probe for the Self-Test screen.
+         * Writes, reads, and cleans up a tiny temporary encrypted probe file in `noBackupFilesDir`
+         * without touching the user's enrolled faces store (`faces_encrypted.bin`).
+         */
+        fun verifyEncryptedStorageRoundTrip(context: Context): Result<String> = runCatching {
+            val dir = File(context.noBackupFilesDir, DIR_FACES).apply { mkdirs() }
+            val probeFile = File(dir, "self_test_probe.bin")
+            val cipher = createDefaultCipher()
+            val payload = "drishti-selftest-${System.nanoTime()}".toByteArray(Charsets.UTF_8)
+            try {
+                val encrypted = cipher.encrypt(payload)
+                probeFile.writeBytes(encrypted)
+                val readBack = probeFile.readBytes()
+                val decrypted = cipher.decrypt(readBack)
+                check(decrypted.contentEquals(payload)) {
+                    "Decrypted payload mismatch"
+                }
+                val backend = if (cipher is AndroidKeystoreAesGcmCipher) {
+                    "AndroidKeyStore AES-256-GCM"
+                } else {
+                    "JVM AES-256-GCM fallback"
+                }
+                "$backend read/write OK"
+            } finally {
+                payload.fill(0)
+                runCatching {
+                    if (probeFile.exists()) {
+                        probeFile.writeBytes(ByteArray(32))
+                        probeFile.delete()
+                    }
+                }
+            }
+        }
     }
 
     private var cachedPeople: MutableList<RegisteredPerson>? = null

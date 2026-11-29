@@ -1,18 +1,23 @@
 package org.drishtimitra.app.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drishtimitra.app.BuildConfig
 import org.drishtimitra.app.domain.AlertTracker
 import org.drishtimitra.app.domain.AppLanguage
@@ -39,12 +45,16 @@ import org.drishtimitra.app.domain.VoiceCommand
 import org.drishtimitra.app.domain.VoiceCommandMatcher
 import org.drishtimitra.app.domain.VoiceRecognizerState
 import org.drishtimitra.app.speech.SpeechController
+import org.drishtimitra.app.vision.AndroidMemoryGuard
+import org.drishtimitra.app.vision.BenchmarkRunner
 import org.drishtimitra.app.vision.CameraAnalyzer
 import org.drishtimitra.app.vision.Detector
+import org.drishtimitra.app.vision.DetectorBenchmarkMetrics
 import org.drishtimitra.app.vision.DetectorConfig
 import org.drishtimitra.app.vision.DetectorEvaluator
 import org.drishtimitra.app.vision.DetectorFactory
 import org.drishtimitra.app.vision.DetectorModelChoice
+import org.drishtimitra.app.vision.DeviceBenchmarkBundle
 import org.drishtimitra.app.vision.EncryptedFaceStore
 import org.drishtimitra.app.vision.EvaluationReport
 import org.drishtimitra.app.vision.FACE_TAG
@@ -56,23 +66,32 @@ import org.drishtimitra.app.vision.FacePipelineFrameResult
 import org.drishtimitra.app.vision.FacePipelineRunner
 import org.drishtimitra.app.vision.FakeFaceEmbedder
 import org.drishtimitra.app.vision.FrameSource
-import org.drishtimitra.app.vision.GroundTruthObject
 import org.drishtimitra.app.vision.LabelledImageSample
 import org.drishtimitra.app.vision.LiteRtSceneExplainer
 import org.drishtimitra.app.vision.MediaPipeFaceDetectorEngine
 import org.drishtimitra.app.vision.MediaPipeFaceEmbedder
+import org.drishtimitra.app.vision.MlKitBundledDevanagariLatinOcrEngine
 import org.drishtimitra.app.vision.MlKitTextReader
+import org.drishtimitra.app.vision.OcrEngine
 import org.drishtimitra.app.vision.SCENE_TAG
 import org.drishtimitra.app.vision.SceneDiagnosticsCollector
 import org.drishtimitra.app.vision.SceneExplainResult
 import org.drishtimitra.app.vision.SceneExplainer
 import org.drishtimitra.app.vision.SceneModelStore
 import org.drishtimitra.app.vision.SceneStage
+import org.drishtimitra.app.vision.SceneVlmChoice
+import org.drishtimitra.app.vision.SelfTestCheckItem
+import org.drishtimitra.app.vision.SelfTestReport
+import org.drishtimitra.app.vision.SelfTestRunner
 import org.drishtimitra.app.vision.SimulatedSceneLmRunner
+import org.drishtimitra.app.vision.SoakRunMetrics
 import org.drishtimitra.app.vision.TextReadResult
 import org.drishtimitra.app.vision.TextReader
+import org.drishtimitra.app.vision.VideoReplayFrameSource
+import org.drishtimitra.app.vision.VideoReplayProgress
 import java.io.File
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.roundToLong
 
 enum class Screen {
@@ -83,7 +102,9 @@ enum class Screen {
     VOICE_DEBUG,
     FACE_DEBUG,
     SCENE_DEBUG,
-    DEBUG_EVAL
+    DEBUG_EVAL,
+    SELF_TEST,
+    BENCHMARK
 }
 
 enum class VisionModelMode(val label: String) {
@@ -115,6 +136,9 @@ data class DrishtiUiState(
     val sceneModelImporting: Boolean = false,
     val sceneModelStatusText: String = "",
     val sceneModelSideloadPath: String = "",
+    val sceneVlmChoice: SceneVlmChoice = SceneVlmChoice.SMOLVLM2_500M,
+    val autoReleaseSceneModelAfterUse: Boolean = true,
+    val deviceTotalRamMb: Long = 0L,
     val sceneCurrentStage: SceneStage = SceneStage.IDLE,
     val sceneStageLabel: String = SceneStage.IDLE.label,
     val sceneStageHistoryText: String = SceneStage.IDLE.label,
@@ -162,7 +186,18 @@ data class DrishtiUiState(
     val debugEvalSecondaryReport: EvaluationReport? = null,
     val debugEvalReports: List<EvaluationReport> = emptyList(),
     val debugFaceEvalFolderPath: String = "",
-    val debugFaceEvalReport: FaceEvaluationReport? = null
+    val debugFaceEvalReport: FaceEvaluationReport? = null,
+    val debugEvalExportPath: String = "",
+    val selfTestRunning: Boolean = false,
+    val selfTestChecks: List<SelfTestCheckItem> = emptyList(),
+    val selfTestReport: SelfTestReport? = null,
+    val benchmarkRunning: Boolean = false,
+    val benchmarkProgressText: String = "",
+    val benchmarkDetectorResults: List<DetectorBenchmarkMetrics> = emptyList(),
+    val benchmarkSoakResults: List<SoakRunMetrics> = emptyList(),
+    val benchmarkExportPath: String = "",
+    val videoReplayProgress: VideoReplayProgress = VideoReplayProgress(),
+    val micPermissionRequestTrigger: Int = 0
 )
 
 private class SharedPreferencesPinStorage(
@@ -208,6 +243,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_AUTO_ALERTS = "auto_alerts"
         private const val KEY_VIBRATION = "vibration"
         private const val KEY_SCENE_MODEL_CONSENT = "scene_model_consent"
+        private const val KEY_SCENE_VLM_CHOICE = "scene_vlm_choice"
+        private const val KEY_SCENE_AUTO_RELEASE = "scene_vlm_auto_release"
         private const val KEY_KNOWN_PEOPLE_ENABLED = "known_people_enabled"
         private const val KEY_KNOWN_PEOPLE_THUMBNAILS = "known_people_thumbnails"
         private const val KEY_DETECTOR_MODEL = "detector_model_id"
@@ -244,7 +281,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private var lastRepeatableSpokenText: SpokenText = PhraseBook.ready
 
     @Volatile
-    private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(application, sceneModelStore)
+    private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(
+        context = application,
+        modelStore = sceneModelStore,
+        autoReleaseAfterUseProvider = { _uiState.value.autoReleaseSceneModelAfterUse }
+    )
 
     @Volatile
     private var textReader: TextReader = MlKitTextReader()
@@ -264,9 +305,23 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private var readTextJob: Job? = null
     private var facePipelineJob: Job? = null
     private var registrationTimeoutJob: Job? = null
+    private var selfTestJob: Job? = null
+    private var benchmarkJob: Job? = null
+
+    @Volatile
+    private var benchmarkStopRequested: Boolean = false
+
+    @Volatile
+    private var videoReplaySource: VideoReplayFrameSource? = null
+
+    @Volatile
+    private var ocrEngineProviderForSelfTest: () -> OcrEngine = { MlKitBundledDevanagariLatinOcrEngine() }
 
     @Volatile
     private var autoListenAfterTts: Boolean = false
+
+    @Volatile
+    private var registrationVoiceRetryCount: Int = 0
 
     @Volatile
     private var lastMissingEmbedderAnnouncedAtMs: Long = 0L
@@ -294,11 +349,33 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private val speech: SpeechController
     private var lastLatencyUpdateAt = 0L
 
+    private val initialDiagnostics = SceneDiagnosticsCollector.collect(application)
+    private val initialTotalRamMb = initialDiagnostics.totalRamMb
+    private val initialSceneVlmChoice: SceneVlmChoice =
+        SceneVlmChoice.fromId(prefs.getString(KEY_SCENE_VLM_CHOICE, null))
+            ?: if (initialTotalRamMb in 1L until AndroidMemoryGuard.HIGH_RAM_KEEP_RESIDENT_MB ||
+                !sceneModelStore.isSpecificModelInstalled(SceneVlmChoice.GEMMA4_E2B)
+            ) {
+                SceneVlmChoice.SMOLVLM2_500M
+            } else {
+                SceneVlmChoice.GEMMA4_E2B
+            }
+    private val initialAutoReleaseSceneModel: Boolean = if (prefs.contains(KEY_SCENE_AUTO_RELEASE)) {
+        prefs.getBoolean(KEY_SCENE_AUTO_RELEASE, true)
+    } else {
+        initialTotalRamMb == 0L || initialTotalRamMb < AndroidMemoryGuard.HIGH_RAM_KEEP_RESIDENT_MB
+    }
+
+    init {
+        sceneModelStore.preferredChoice = initialSceneVlmChoice
+    }
+
     private val initialLanguage = AppLanguage.fromTag(prefs.getString(KEY_LANGUAGE, null))
     private val initialSpeed = runCatching {
         SpeechSpeed.valueOf(prefs.getString(KEY_SPEED, SpeechSpeed.NORMAL.name)!!)
     }.getOrDefault(SpeechSpeed.NORMAL)
-    private val initialSceneModelInstalled = sceneModelStore.isModelInstalled()
+    private val initialResolvedSceneFile = sceneModelStore.resolveInstalledModelFile()
+    private val initialSceneModelInstalled = initialResolvedSceneFile != null
     private val initialKnownPeopleEnabled = prefs.getBoolean(KEY_KNOWN_PEOPLE_ENABLED, false)
     private val initialSaveThumbnails = prefs.getBoolean(KEY_KNOWN_PEOPLE_THUMBNAILS, true)
 
@@ -317,7 +394,14 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 PhraseBook.sceneModelNotInstalledLabel.forLanguage(initialLanguage)
             },
-            sceneModelSideloadPath = sceneModelStore.primaryModelFile().absolutePath,
+            sceneModelSideloadPath = initialResolvedSceneFile?.let { file ->
+                val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
+                "${file.absolutePath} (${sizeMb} MB)"
+            } ?: sceneModelStore.modelFileFor(initialSceneVlmChoice).absolutePath,
+            sceneVlmChoice = initialSceneVlmChoice,
+            autoReleaseSceneModelAfterUse = initialAutoReleaseSceneModel,
+            deviceTotalRamMb = initialTotalRamMb,
+            sceneMemoryThermalText = initialDiagnostics.toCompactSummary(),
             knownPeopleEnabled = initialKnownPeopleEnabled,
             knownPeopleSaveThumbnails = initialSaveThumbnails,
             faceEmbedderAvailable = faceEmbedder.isAvailable,
@@ -374,18 +458,20 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     autoListenAfterTts = false
                     val now = SystemClock.elapsedRealtime()
                     registrationStateMachine.markPromptSpoken(now)
-                    scheduleRegistrationSilenceTimeout()
                     if (_uiState.value.hasMicPermission) {
+                        scheduleRegistrationSilenceTimeout()
                         Log.d(
                             FACE_TAG,
                             "Prompt finished speaking -> auto-starting voice recognizer for ${registrationStateMachine.stage.label}"
                         )
                         speech.startListening(_uiState.value.language)
                     } else {
+                        scheduleRegistrationSilenceTimeout(extraGraceMs = 10_000L)
                         Log.w(
                             FACE_TAG,
-                            "Prompt finished speaking in ${registrationStateMachine.stage.label}, awaiting RECORD_AUDIO permission / push-to-talk"
+                            "Prompt finished speaking in ${registrationStateMachine.stage.label} without RECORD_AUDIO -> requesting mic permission"
                         )
+                        _uiState.update { it.copy(micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1) }
                     }
                 }
             }
@@ -424,11 +510,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onVoiceError(errorCode: Int, errorName: String) {
-                Log.w(SpeechController.VOICE_TAG, "ViewModel received voice error: $errorName")
-                _uiState.update { it.copy(lastVoiceErrorText = errorName) }
-                val message = SpeechController.spokenMessageForError(errorCode, _uiState.value.language)
-                speak(message, repeatable = false)
-                vibrate(critical = false)
+                handleVoiceError(errorCode, errorName)
             }
         })
 
@@ -474,16 +556,88 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun setCameraPermission(granted: Boolean, announceIfDenied: Boolean = false) {
         val changed = _uiState.value.cameraPermission != granted
+        if (!granted && changed) {
+            sceneExplainJob?.cancel()
+            sceneExplainJob = null
+            sceneExplainer.cancel()
+            readTextJob?.cancel()
+            readTextJob = null
+            facePipelineJob?.cancel()
+            facePipelineJob = null
+            registrationTimeoutJob?.cancel()
+            autoListenAfterTts = false
+            registrationVoiceRetryCount = 0
+            registrationStateMachine.cancelAndDiscard()
+            if (_uiState.value.isListening) {
+                speech.stopListening()
+            }
+            if (_uiState.value.benchmarkRunning && cameraAnalyzer.activeFrameSource === cameraAnalyzer.phoneFrameSource) {
+                cancelBenchmark()
+            }
+            cameraAnalyzer.isPaused = false
+            tracker.clear()
+            knownPersonTracker.clear()
+        }
         _uiState.update {
             it.copy(
                 cameraPermission = granted,
-                cameraError = if (granted) null else it.cameraError
+                cameraReady = if (granted) it.cameraReady else false,
+                cameraError = if (granted) null else it.cameraError,
+                isExplainingScene = if (granted) it.isExplainingScene else false,
+                isReadingText = if (granted) it.isReadingText else false
             )
         }
         if (!granted && announceIfDenied) {
             speak(PhraseBook.cameraPermission)
         } else if (granted && changed && _uiState.value.modelReady) {
             speak(PhraseBook.ready)
+        }
+    }
+
+    fun onHostPause() {
+        autoListenAfterTts = false
+        registrationTimeoutJob?.cancel()
+        if (_uiState.value.isListening) {
+            speech.stopListening()
+        }
+        if (_uiState.value.isExplainingScene || sceneExplainJob?.isActive == true) {
+            cancelSceneExplanation()
+        }
+    }
+
+    fun onHostStop() {
+        onHostPause()
+        speech.stopSpeaking()
+        tracker.clear()
+        knownPersonTracker.clear()
+    }
+
+    fun onTrimMemory(level: Int) {
+        val critical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        val moderate = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (moderate) {
+            tracker.clear()
+            knownPersonTracker.clear()
+            if (!_uiState.value.isExplainingScene) {
+                runCatching { sceneExplainer.releaseMemory() }
+            }
+        }
+        if (critical) {
+            facePipelineJob?.cancel()
+            facePipelineJob = null
+            synchronized(this) {
+                try {
+                    faceDetector?.close()
+                } catch (_: Throwable) {
+                }
+                faceDetector = null
+            }
+            if (_uiState.value.isExplainingScene) {
+                cancelSceneExplanation()
+            }
+            runCatching { sceneExplainer.releaseMemory() }
         }
     }
 
@@ -526,6 +680,71 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(PhraseBook.micPrompt, repeatable = false)
     }
 
+    fun resumeRegistrationListeningAfterPermission() {
+        val state = _uiState.value
+        if (!registrationStateMachine.isActive || !state.hasMicPermission) return
+        if (state.isSpeaking || state.isListening) return
+        autoListenAfterTts = false
+        val now = SystemClock.elapsedRealtime()
+        registrationStateMachine.markPromptSpoken(now)
+        scheduleRegistrationSilenceTimeout()
+        Log.d(
+            FACE_TAG,
+            "Mic permission granted during registration -> starting recognizer for ${registrationStateMachine.stage.label}"
+        )
+        speech.startListening(state.language)
+    }
+
+    internal fun handleVoiceError(
+        errorCode: Int,
+        errorName: String = SpeechController.errorCodeToName(errorCode)
+    ) {
+        Log.w(
+            SpeechController.VOICE_TAG,
+            "ViewModel received voice error: $errorName (regActive=${registrationStateMachine.isActive}, stage=${registrationStateMachine.stage})"
+        )
+        _uiState.update { it.copy(lastVoiceErrorText = errorName) }
+
+        if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            _uiState.update {
+                it.copy(
+                    hasMicPermission = false,
+                    micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1
+                )
+            }
+            speak(PhraseBook.micPermission, repeatable = false)
+            vibrate(critical = false)
+            return
+        }
+
+        val isRecoverableNoMatch =
+            errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+                errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                errorCode == SpeechRecognizer.ERROR_AUDIO ||
+                errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                errorCode == SpeechRecognizer.ERROR_CLIENT
+
+        if (registrationStateMachine.isActive && isRecoverableNoMatch && registrationVoiceRetryCount < 2) {
+            registrationVoiceRetryCount++
+            val now = SystemClock.elapsedRealtime()
+            registrationStateMachine.markPromptSpoken(now)
+            scheduleRegistrationSilenceTimeout(extraGraceMs = 8_000L)
+            val retryPrompt = when (registrationStateMachine.stage) {
+                FaceRegistrationStateMachine.Stage.AWAIT_NAME,
+                FaceRegistrationStateMachine.Stage.AWAIT_CAREGIVER_TYPED_NAME -> PhraseBook.faceRegisterNameRetry
+                else -> PhraseBook.faceRegisterYesNoRetry
+            }
+            autoListenAfterTts = true
+            speak(retryPrompt, flush = true, repeatable = false)
+            vibrate(critical = false)
+            return
+        }
+
+        val message = SpeechController.spokenMessageForError(errorCode, _uiState.value.language)
+        speak(message, repeatable = false)
+        vibrate(critical = false)
+    }
+
     fun onCameraReady() {
         _uiState.update { it.copy(cameraReady = true, cameraError = null) }
     }
@@ -550,7 +769,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(PhraseBook.cameraError)
     }
 
-    private fun onFrame(result: FrameResult) {
+    internal fun onFrame(result: FrameResult) {
         val state = _uiState.value
         if (state.screen != Screen.MAIN) return
 
@@ -616,8 +835,14 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             Log.d(FACE_TAG, "Suppressing generic PERSON alert while face pipeline handles person")
             return
         }
+        // Never flush-interrupt an active registration question or microphone session with
+        // non-urgent background object alerts (e.g. chairs or bottles).
+        if ((registrationStateMachine.isActive || autoListenAfterTts || state.isListening) &&
+            alert.distance != DistanceBand.VERY_CLOSE
+        ) {
+            return
+        }
         if (state.isListening) {
-            if (alert.distance != DistanceBand.VERY_CLOSE) return
             // Do not let the microphone hear our own urgent warning.
             speech.stopListening()
         }
@@ -679,9 +904,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(lastDetectedFacesCount = observations.size) }
         }
 
-        val timeoutTransition = registrationStateMachine.checkTimeout(nowMs)
-        if (timeoutTransition !is FaceRegistrationStateMachine.Transition.None) {
-            applyRegistrationTransition(timeoutTransition)
+        if (registrationStateMachine.isActive && !state.isSpeaking) {
+            val timeoutTransition = registrationStateMachine.checkTimeout(nowMs)
+            if (timeoutTransition !is FaceRegistrationStateMachine.Transition.None) {
+                applyRegistrationTransition(timeoutTransition)
+            }
         }
 
         if (registrationStateMachine.state is FaceRegistrationStateMachine.State.CapturingEmbeddings) {
@@ -790,12 +1017,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun scheduleRegistrationSilenceTimeout() {
+    private fun scheduleRegistrationSilenceTimeout(extraGraceMs: Long = 0L) {
         registrationTimeoutJob?.cancel()
         if (!registrationStateMachine.isActive) return
         val timeoutMs = registrationStateMachine.stepTimeoutMs
         registrationTimeoutJob = viewModelScope.launch(Dispatchers.Main) {
-            delay(timeoutMs + 100L)
+            delay(timeoutMs + extraGraceMs + 100L)
             if (registrationStateMachine.isActive && !_uiState.value.isSpeaking) {
                 val now = SystemClock.elapsedRealtime()
                 val transition = registrationStateMachine.checkTimeout(now)
@@ -816,10 +1043,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             is FaceRegistrationStateMachine.Transition.None -> Unit
             is FaceRegistrationStateMachine.Transition.SpeakOnly -> {
                 autoListenAfterTts = false
+                registrationVoiceRetryCount = 0
                 if (!registrationStateMachine.isActive) {
                     registrationTimeoutJob?.cancel()
                 } else {
-                    scheduleRegistrationSilenceTimeout()
+                    scheduleRegistrationSilenceTimeout(extraGraceMs = 8_000L)
                 }
                 Log.d(
                     FACE_TAG,
@@ -828,16 +1056,26 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 speak(transition.message)
             }
             is FaceRegistrationStateMachine.Transition.SpeakAndListen -> {
+                registrationVoiceRetryCount = 0
                 autoListenAfterTts = transition.shouldStartListening
-                scheduleRegistrationSilenceTimeout()
+                scheduleRegistrationSilenceTimeout(extraGraceMs = 8_000L)
                 Log.d(
                     FACE_TAG,
                     "SpeakAndListen in stage=${registrationStateMachine.stage.label} (listen=${transition.shouldStartListening}): '${transition.prompt.en}'"
                 )
                 speak(transition.prompt)
+                if (!_uiState.value.ttsAvailable && transition.shouldStartListening) {
+                    autoListenAfterTts = false
+                    if (_uiState.value.hasMicPermission) {
+                        speech.startListening(_uiState.value.language)
+                    } else {
+                        _uiState.update { it.copy(micPermissionRequestTrigger = it.micPermissionRequestTrigger + 1) }
+                    }
+                }
             }
             is FaceRegistrationStateMachine.Transition.CompleteRegistration -> {
                 autoListenAfterTts = false
+                registrationVoiceRetryCount = 0
                 registrationTimeoutJob?.cancel()
                 Log.i(
                     FACE_TAG,
@@ -1019,6 +1257,17 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         val language = state.spokenLanguage
 
         cameraAnalyzer.isPaused = true
+        // Free idle face detector native buffers before allocating VLM memory on 8 GB phones.
+        facePipelineJob?.cancel()
+        facePipelineJob = null
+        synchronized(this) {
+            try {
+                faceDetector?.close()
+            } catch (_: Throwable) {
+            }
+            faceDetector = null
+        }
+
         _uiState.update {
             it.copy(
                 isExplainingScene = true,
@@ -1048,7 +1297,14 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         accumulatedSentences.append(sentence)
                         val display = accumulatedSentences.toString()
                         _uiState.update { it.copy(lastMessage = display) }
-                        speech.speakSentence(sentence, _uiState.value.language, flush = false)
+                        val sentenceLang = if (sentence.any { ch -> ch in '\u0900'..'\u097F' }) {
+                            AppLanguage.HINDI
+                        } else if (sentence.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' }) {
+                            AppLanguage.ENGLISH
+                        } else {
+                            _uiState.value.language
+                        }
+                        speech.speakSentence(sentence, sentenceLang, flush = false)
                     }
                 )
 
@@ -1124,8 +1380,17 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 if (!snapshot.isRecycled) {
                     snapshot.recycle()
                 }
+                if (_uiState.value.autoReleaseSceneModelAfterUse) {
+                    runCatching { sceneExplainer.releaseMemory() }
+                }
+                val afterDiag = SceneDiagnosticsCollector.collect(getApplication())
                 cameraAnalyzer.isPaused = false
-                _uiState.update { it.copy(isExplainingScene = false) }
+                _uiState.update {
+                    it.copy(
+                        isExplainingScene = false,
+                        sceneMemoryThermalText = afterDiag.toCompactSummary()
+                    )
+                }
             }
         }
     }
@@ -1136,6 +1401,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         sceneExplainer.cancel()
         sceneExplainJob?.cancel()
         sceneExplainJob = null
+        if (_uiState.value.autoReleaseSceneModelAfterUse) {
+            runCatching { sceneExplainer.releaseMemory() }
+        }
         cameraAnalyzer.isPaused = false
         speech.stopSpeaking()
         val diag = SceneDiagnosticsCollector.collect(getApplication())
@@ -1168,14 +1436,19 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             Log.i(SCENE_TAG, "Switched SceneExplainer to SimulatedSceneLmRunner for on-device stage diagnostics")
             LiteRtSceneExplainer(
                 modelStore = sceneModelStore,
-                memoryGuard = org.drishtimitra.app.vision.AndroidMemoryGuard(app),
+                memoryGuard = AndroidMemoryGuard(app),
                 runner = SimulatedSceneLmRunner(),
                 context = app,
-                allowSimulatedWithoutModelFile = true
+                allowSimulatedWithoutModelFile = true,
+                autoReleaseAfterUseProvider = { _uiState.value.autoReleaseSceneModelAfterUse }
             )
         } else {
             Log.i(SCENE_TAG, "Switched SceneExplainer to production OfficialLiteRtLmRunner")
-            LiteRtSceneExplainer(app, sceneModelStore)
+            LiteRtSceneExplainer(
+                context = app,
+                modelStore = sceneModelStore,
+                autoReleaseAfterUseProvider = { _uiState.value.autoReleaseSceneModelAfterUse }
+            )
         }
         _uiState.update { it.copy(usingSimulatedSceneRunner = enableSimulated) }
         refreshSceneModelStatus()
@@ -1223,24 +1496,52 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setSceneVlmChoice(choice: SceneVlmChoice) {
+        if (choice == _uiState.value.sceneVlmChoice) return
+        prefs.edit().putString(KEY_SCENE_VLM_CHOICE, choice.id).apply()
+        sceneModelStore.preferredChoice = choice
+        runCatching { sceneExplainer.releaseMemory() }
+        _uiState.update { it.copy(sceneVlmChoice = choice) }
+        refreshSceneModelStatus()
+    }
+
+    fun setAutoReleaseSceneModelAfterUse(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCENE_AUTO_RELEASE, enabled).apply()
+        _uiState.update { it.copy(autoReleaseSceneModelAfterUse = enabled) }
+        if (enabled && !_uiState.value.isExplainingScene) {
+            runCatching { sceneExplainer.releaseMemory() }
+        }
+    }
+
+    fun deleteInstalledSceneModel() {
+        if (_uiState.value.isExplainingScene || _uiState.value.sceneModelImporting) return
+        runCatching { sceneExplainer.releaseMemory() }
+        sceneModelStore.deleteInstalledModels()
+        refreshSceneModelStatus()
+        speak(PhraseBook.sceneModelDeletedConfirmation, flush = true, repeatable = false)
+    }
+
     fun refreshSceneModelStatus() {
         val resolvedFile = sceneModelStore.resolveInstalledModelFile()
         val installed = sceneExplainer.isModelInstalled || resolvedFile != null
         val lang = _uiState.value.spokenLanguage
         val diag = SceneDiagnosticsCollector.collect(getApplication())
+        val selectedChoice = _uiState.value.sceneVlmChoice
         val pathSummary = resolvedFile?.let { file ->
             val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
-            "${file.absolutePath} (${sizeMb} MB)"
-        } ?: sceneModelStore.searchedPathsDescription()
+            "${file.name} (${sizeMb} MB) · ${file.absolutePath}"
+        } ?: sceneModelStore.searchedPathsDescription(selectedChoice)
         _uiState.update {
             it.copy(
                 sceneModelInstalled = installed,
                 sceneModelStatusText = if (installed) {
-                    PhraseBook.sceneModelInstalledReady.forLanguage(lang)
+                    val activeName = resolvedFile?.name ?: selectedChoice.filename
+                    "${PhraseBook.sceneModelInstalledReady.forLanguage(lang)} ($activeName)"
                 } else {
                     PhraseBook.sceneModelNotInstalledLabel.forLanguage(lang)
                 },
                 sceneModelSideloadPath = pathSummary,
+                deviceTotalRamMb = diag.totalRamMb,
                 sceneMemoryThermalText = diag.toCompactSummary()
             )
         }
@@ -1255,6 +1556,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     fun importSceneModelFromUri(uri: Uri) {
         if (_uiState.value.sceneModelImporting) return
         val lang = _uiState.value.spokenLanguage
+        val currentChoice = _uiState.value.sceneVlmChoice
         _uiState.update {
             it.copy(
                 sceneModelImporting = true,
@@ -1266,6 +1568,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val result = sceneModelStore.importFromUri(
                 uri = uri,
+                targetChoice = currentChoice,
                 expectedSha256 = null,
                 onProgress = { copiedBytes ->
                     val mbCopied = copiedBytes / (1024L * 1024L)
@@ -1274,14 +1577,20 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
             withContext(Dispatchers.Main) {
-                if (result.isSuccess) {
+                val importedFile = result.getOrNull()
+                if (importedFile != null) {
+                    val matchedChoice = SceneVlmChoice.fromFilename(importedFile.name) ?: currentChoice
+                    prefs.edit().putString(KEY_SCENE_VLM_CHOICE, matchedChoice.id).apply()
+                    sceneModelStore.preferredChoice = matchedChoice
+                    runCatching { sceneExplainer.releaseMemory() }
                     _uiState.update {
                         it.copy(
                             sceneModelImporting = false,
-                            sceneModelInstalled = true,
-                            sceneModelStatusText = PhraseBook.sceneModelInstalledReady.forLanguage(it.spokenLanguage)
+                            sceneVlmChoice = matchedChoice,
+                            sceneModelInstalled = true
                         )
                     }
+                    refreshSceneModelStatus()
                     speak(PhraseBook.sceneModelInstalledReady)
                 } else {
                     _uiState.update {
@@ -1416,6 +1725,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         prefs.edit().putBoolean(KEY_KNOWN_PEOPLE_ENABLED, enabled).apply()
         if (!enabled) {
             autoListenAfterTts = false
+            registrationVoiceRetryCount = 0
             registrationTimeoutJob?.cancel()
             registrationStateMachine.cancelAndDiscard()
             knownPersonTracker.clear()
@@ -1428,6 +1738,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 knownPeopleEnabled = enabled,
+                micPermissionRequestTrigger = if (enabled && !it.hasMicPermission && announce) {
+                    it.micPermissionRequestTrigger + 1
+                } else {
+                    it.micPermissionRequestTrigger
+                },
                 hasPendingFaceRegistration = registrationStateMachine.hasPendingCaregiverRegistration,
                 faceRegistrationStage = registrationStateMachine.stage,
                 faceStateLabel = registrationStateMachine.stage.label,
@@ -1842,6 +2157,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         Log.d(SpeechController.VOICE_TAG, "Stopping active speech/actions on STOP command")
         pendingVoiceDelete = null
         autoListenAfterTts = false
+        registrationVoiceRetryCount = 0
         registrationTimeoutJob?.cancel()
         if (registrationStateMachine.isActive) {
             registrationStateMachine.cancelAndDiscard()
@@ -1851,6 +2167,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             sceneExplainer.cancel()
             sceneExplainJob?.cancel()
             sceneExplainJob = null
+            if (_uiState.value.autoReleaseSceneModelAfterUse) {
+                runCatching { sceneExplainer.releaseMemory() }
+            }
             cameraAnalyzer.isPaused = false
             _uiState.update { it.copy(isExplainingScene = false) }
         }
@@ -2181,6 +2500,384 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun exportDebugEvalReports() {
+        val reports = _uiState.value.debugEvalReports
+        if (reports.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = defaultEvalDirectory()
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, "eval_report_${System.currentTimeMillis()}.json")
+            outFile.writeText(DetectorEvaluator.exportReportsToJson(reports), Charsets.UTF_8)
+            withContext(Dispatchers.Main) {
+                _uiState.update { it.copy(debugEvalExportPath = "Saved: ${outFile.absolutePath}") }
+            }
+        }
+    }
+
+    fun openSelfTest() {
+        tracker.clear()
+        _uiState.update { it.copy(screen = Screen.SELF_TEST, cameraReady = false) }
+    }
+
+    fun closeSelfTest() {
+        selfTestJob?.cancel()
+        _uiState.update { it.copy(screen = Screen.SETTINGS, selfTestRunning = false) }
+    }
+
+    internal fun setSelfTestOcrProviderForTesting(provider: () -> OcrEngine) {
+        ocrEngineProviderForSelfTest = provider
+    }
+
+    fun runSelfTest() {
+        if (_uiState.value.selfTestRunning) return
+        _uiState.update {
+            it.copy(
+                selfTestRunning = true,
+                selfTestChecks = emptyList(),
+                selfTestReport = null
+            )
+        }
+        selfTestJob = viewModelScope.launch(Dispatchers.IO) {
+            val report = SelfTestRunner.runAll(
+                context = getApplication(),
+                speechDiagnosticsProvider = { speech.checkTtsDiagnostics() },
+                speechAvailabilityProvider = { speech.checkAvailability() },
+                sceneModelStore = sceneModelStore,
+                sceneExplainer = sceneExplainer,
+                faceEmbedder = faceEmbedder,
+                ocrEngineProvider = ocrEngineProviderForSelfTest,
+                onProgress = { items ->
+                    _uiState.update { state -> state.copy(selfTestChecks = items) }
+                }
+            )
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        selfTestRunning = false,
+                        selfTestChecks = report.checks,
+                        selfTestReport = report
+                    )
+                }
+                speak(
+                    PhraseBook.selfTestSpokenSummary(
+                        passed = report.passedCount,
+                        failed = report.failedCount,
+                        firstFix = report.firstFailureFix
+                    ),
+                    flush = true,
+                    repeatable = false
+                )
+            }
+        }
+    }
+
+    fun openBenchmark() {
+        tracker.clear()
+        _uiState.update { it.copy(screen = Screen.BENCHMARK, cameraReady = false) }
+    }
+
+    fun closeBenchmark() {
+        if (_uiState.value.benchmarkRunning) {
+            cancelBenchmark()
+        }
+        _uiState.update { it.copy(screen = Screen.SETTINGS, cameraReady = false) }
+    }
+
+    fun cancelBenchmark() {
+        benchmarkStopRequested = true
+        cameraAnalyzer.rawFrameInterceptor = null
+        cameraAnalyzer.isPaused = false
+    }
+
+    fun run300FrameBenchmark(framesPerModel: Int = BenchmarkRunner.DEFAULT_DETECTOR_FRAMES) {
+        if (_uiState.value.benchmarkRunning) return
+        benchmarkStopRequested = false
+        val app = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                benchmarkRunning = true,
+                benchmarkProgressText = "Preparing $framesPerModel-frame benchmark...",
+                benchmarkDetectorResults = emptyList(),
+                benchmarkExportPath = ""
+            )
+        }
+
+        benchmarkJob = viewModelScope.launch(Dispatchers.IO) {
+            val activeChoice = _uiState.value.detectorModelChoice
+            val activeEngine = detector
+            val measuredResults = mutableListOf<DetectorBenchmarkMetrics>()
+            val frameChannel = Channel<Bitmap>(capacity = 2)
+
+            cameraAnalyzer.isPaused = true
+            cameraAnalyzer.rawFrameInterceptor = { frame ->
+                if (!frame.bitmap.isRecycled) {
+                    val copy = frame.bitmap.copy(frame.bitmap.config ?: Bitmap.Config.ARGB_8888, false)
+                    if (copy != null && !frameChannel.trySend(copy).isSuccess) {
+                        if (!copy.isRecycled) copy.recycle()
+                    }
+                }
+            }
+
+            try {
+                for (choice in listOf(DetectorModelChoice.EFFICIENTDET_LITE2, DetectorModelChoice.YOLO26N)) {
+                    if (benchmarkStopRequested) break
+                    val reuseActive = activeEngine != null && choice == activeChoice && activeEngine.modelId == choice.modelId
+                    val engine = if (reuseActive) {
+                        activeEngine!!
+                    } else {
+                        DetectorFactory.create(app, choice.toConfig())
+                    }
+                    try {
+                        while (true) {
+                            val stale = frameChannel.tryReceive().getOrNull() ?: break
+                            if (!stale.isRecycled) stale.recycle()
+                        }
+                        val latencies = ArrayList<Long>(framesPerModel)
+                        val startTel = BenchmarkRunner.captureTelemetry(app)
+                        var peakHeap = startTel.usedHeapMb
+                        var peakNative = startTel.nativeHeapMb
+                        val wallStartNs = SystemClock.elapsedRealtimeNanos()
+
+                        for (idx in 0 until framesPerModel) {
+                            if (benchmarkStopRequested) break
+                            val bmp = withTimeoutOrNull(8_000L) { frameChannel.receive() }
+                            if (bmp == null) {
+                                _uiState.update {
+                                    it.copy(
+                                        benchmarkProgressText = "${choice.displayLabelEn}: timed out waiting for frame (${latencies.size}/$framesPerModel)"
+                                    )
+                                }
+                                break
+                            }
+                            try {
+                                val t0 = SystemClock.elapsedRealtimeNanos()
+                                engine.detect(bmp)
+                                val elapsedMs = max(1L, (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000L)
+                                latencies += elapsedMs
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                            if ((idx + 1) % 25 == 0 || idx + 1 == framesPerModel) {
+                                val snap = BenchmarkRunner.captureTelemetry(app)
+                                peakHeap = max(peakHeap, snap.usedHeapMb)
+                                peakNative = max(peakNative, snap.nativeHeapMb)
+                                _uiState.update {
+                                    it.copy(benchmarkProgressText = "${choice.displayLabelEn}: ${idx + 1}/$framesPerModel frames")
+                                }
+                            }
+                        }
+                        val wallElapsedNs = SystemClock.elapsedRealtimeNanos() - wallStartNs
+                        val endTel = BenchmarkRunner.captureTelemetry(app)
+                        measuredResults += BenchmarkRunner.summarizeDetectorRun(
+                            modelId = engine.modelId,
+                            modelDescription = engine.modelDescription,
+                            framesTarget = framesPerModel,
+                            latenciesMs = latencies,
+                            totalWallElapsedNs = wallElapsedNs,
+                            startTelemetry = startTel,
+                            endTelemetry = endTel,
+                            peakHeapMb = peakHeap,
+                            peakNativeMb = peakNative
+                        )
+                    } finally {
+                        if (!reuseActive) {
+                            runCatching { engine.close() }
+                        }
+                    }
+                }
+            } finally {
+                cameraAnalyzer.rawFrameInterceptor = null
+                cameraAnalyzer.isPaused = false
+                while (true) {
+                    val left = frameChannel.tryReceive().getOrNull() ?: break
+                    if (!left.isRecycled) left.recycle()
+                }
+                frameChannel.close()
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            benchmarkRunning = false,
+                            benchmarkProgressText = if (benchmarkStopRequested) {
+                                "Benchmark stopped (${measuredResults.sumOf { m -> m.framesMeasured }} total frames measured)."
+                            } else {
+                                "Completed ${measuredResults.size} model benchmark(s)."
+                            },
+                            benchmarkDetectorResults = measuredResults
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun runSoakTest(targetSeconds: Long, runLabel: String) {
+        if (_uiState.value.benchmarkRunning) return
+        benchmarkStopRequested = false
+        val app = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                benchmarkRunning = true,
+                benchmarkProgressText = "Starting $runLabel (${targetSeconds}s)..."
+            )
+        }
+
+        benchmarkJob = viewModelScope.launch(Dispatchers.IO) {
+            val startTel = BenchmarkRunner.captureTelemetry(app)
+            var peakMemoryMb = startTel.usedHeapMb
+            var framesProcessed = 0
+            var errorCount = 0
+            var mainStalls = 0
+
+            val mainHandler = Handler(Looper.getMainLooper())
+            var nextTickExpectedMs = SystemClock.elapsedRealtime() + 250L
+            val watchdog = object : Runnable {
+                override fun run() {
+                    if (benchmarkStopRequested) return
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - nextTickExpectedMs > 500L) {
+                        mainStalls++
+                    }
+                    nextTickExpectedMs = now + 250L
+                    mainHandler.postDelayed(this, 250L)
+                }
+            }
+            mainHandler.postDelayed(watchdog, 250L)
+
+            val frameChannel = Channel<Bitmap>(capacity = 1)
+            cameraAnalyzer.isPaused = true
+            cameraAnalyzer.rawFrameInterceptor = { frame ->
+                if (!frame.bitmap.isRecycled) {
+                    val copy = frame.bitmap.copy(frame.bitmap.config ?: Bitmap.Config.ARGB_8888, false)
+                    if (copy != null && !frameChannel.trySend(copy).isSuccess) {
+                        if (!copy.isRecycled) copy.recycle()
+                    }
+                }
+            }
+
+            val startedMs = SystemClock.elapsedRealtime()
+            val deadlineMs = startedMs + targetSeconds * 1_000L
+            var lastUiUpdateMs = startedMs
+            try {
+                while (!benchmarkStopRequested && SystemClock.elapsedRealtime() < deadlineMs) {
+                    val bmp = withTimeoutOrNull(400L) { frameChannel.receive() }
+                    if (bmp != null) {
+                        try {
+                            detector?.detect(bmp)
+                            framesProcessed++
+                        } catch (_: Throwable) {
+                            errorCount++
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - lastUiUpdateMs >= 2_000L) {
+                        lastUiUpdateMs = nowMs
+                        val snap = BenchmarkRunner.captureTelemetry(app)
+                        peakMemoryMb = max(peakMemoryMb, snap.usedHeapMb)
+                        val elapsedSec = (nowMs - startedMs) / 1_000L
+                        _uiState.update {
+                            it.copy(
+                                benchmarkProgressText = "$runLabel: ${elapsedSec}s/${targetSeconds}s · frames=$framesProcessed · mem=${snap.usedHeapMb}MB · stalls=$mainStalls"
+                            )
+                        }
+                    }
+                }
+            } finally {
+                benchmarkStopRequested = true
+                mainHandler.removeCallbacks(watchdog)
+                cameraAnalyzer.rawFrameInterceptor = null
+                cameraAnalyzer.isPaused = false
+                while (true) {
+                    val left = frameChannel.tryReceive().getOrNull() ?: break
+                    if (!left.isRecycled) left.recycle()
+                }
+                frameChannel.close()
+
+                val elapsedSec = ((SystemClock.elapsedRealtime() - startedMs) / 1_000L).coerceAtLeast(1L)
+                val endTel = BenchmarkRunner.captureTelemetry(app)
+                peakMemoryMb = max(peakMemoryMb, endTel.usedHeapMb)
+                val soakMetrics = SoakRunMetrics(
+                    runLabel = runLabel,
+                    targetDurationSec = targetSeconds,
+                    elapsedDurationSec = elapsedSec,
+                    framesProcessed = framesProcessed,
+                    errorCount = errorCount,
+                    startBatteryPct = startTel.batteryPct,
+                    endBatteryPct = endTel.batteryPct,
+                    startMemoryMb = startTel.usedHeapMb,
+                    peakMemoryMb = peakMemoryMb,
+                    endMemoryMb = endTel.usedHeapMb,
+                    startThermalStatus = startTel.thermalStatus,
+                    endThermalStatus = endTel.thermalStatus,
+                    startBatteryTempC = startTel.batteryTempC,
+                    endBatteryTempC = endTel.batteryTempC,
+                    mainThreadStallsOver500Ms = mainStalls
+                )
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            benchmarkRunning = false,
+                            benchmarkProgressText = "$runLabel complete (${elapsedSec}s, frames=$framesProcessed, err=$errorCount).",
+                            benchmarkSoakResults = it.benchmarkSoakResults + soakMetrics
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun exportBenchmarkResults() {
+        val state = _uiState.value
+        if (state.benchmarkDetectorResults.isEmpty() && state.benchmarkSoakResults.isEmpty()) return
+        val bundle = DeviceBenchmarkBundle(
+            detectorResults = state.benchmarkDetectorResults,
+            soakResults = state.benchmarkSoakResults
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val (jsonFile, tableFile) = BenchmarkRunner.writeBundleFiles(getApplication(), bundle)
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(benchmarkExportPath = "JSON: ${jsonFile.absolutePath}\nTable: ${tableFile.absolutePath}")
+                }
+            }
+        }
+    }
+
+    fun startVideoReplay(uri: Uri) {
+        val replay = videoReplaySource ?: VideoReplayFrameSource().also { videoReplaySource = it }
+        cameraAnalyzer.bindFrameSource(replay)
+        val result = replay.startReplayFromUri(
+            context = getApplication(),
+            uri = uri,
+            loop = true,
+            onProgress = { progress ->
+                _uiState.update { it.copy(videoReplayProgress = progress) }
+            }
+        )
+        if (result.isSuccess) {
+            speak(PhraseBook.demoReplayStarted, flush = true, repeatable = false)
+        } else {
+            val msg = result.exceptionOrNull()?.message ?: "Video replay failed"
+            cameraAnalyzer.bindFrameSource(cameraAnalyzer.phoneFrameSource)
+            _uiState.update {
+                it.copy(
+                    videoReplayProgress = VideoReplayProgress(
+                        isPlaying = false,
+                        errorText = msg
+                    )
+                )
+            }
+        }
+    }
+
+    fun stopVideoReplay() {
+        videoReplaySource?.stopReplay()
+        cameraAnalyzer.bindFrameSource(cameraAnalyzer.phoneFrameSource)
+        _uiState.update { it.copy(videoReplayProgress = VideoReplayProgress()) }
+        speak(PhraseBook.demoReplayStopped, flush = true, repeatable = false)
+    }
+
     fun replayOnboarding() {
         tracker.clear()
         _uiState.update {
@@ -2229,10 +2926,19 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         try {
+            benchmarkStopRequested = true
+            selfTestJob?.cancel()
+            benchmarkJob?.cancel()
             sceneExplainJob?.cancel()
+            readTextJob?.cancel()
             facePipelineJob?.cancel()
             registrationTimeoutJob?.cancel()
             sceneExplainer.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            videoReplaySource?.close()
+            videoReplaySource = null
         } catch (_: Throwable) {
         }
         try {

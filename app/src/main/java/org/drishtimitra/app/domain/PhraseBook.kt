@@ -390,13 +390,33 @@ object PhraseBook {
     )
 
     val sceneModelSectionTitle = SpokenText(
-        hi = "दृश्य विवरण मॉडल (Gemma 4 E2B)",
-        en = "Scene explanation model (Gemma 4 E2B)"
+        hi = "दृश्य विवरण मॉडल (SmolVLM2 / Gemma 4)",
+        en = "Scene explanation model (SmolVLM2 / Gemma 4)"
     )
 
     val sceneModelConsentNotice = SpokenText(
-        hi = "यह 2.58 जीबी का अपाचे-2.0 मॉडल एक बार डाउनलोड होता है। दृष्टि मित्र में इंटरनेट अनुमति नहीं है; डाउनलोड फ़ोन के ब्राउज़र से होगा और फिर आप फ़ाइल चुनकर इंस्टॉल कर सकते हैं।",
-        en = "This 2.58 GB Apache-2.0 model is a one-time download. Drishti Mitra has no internet permission; download it in your browser, then select the file to install."
+        hi = "दृष्टि मित्र में इंटरनेट अनुमति नहीं है; चुना गया अपाचे-2.0 मॉडल फ़ोन के ब्राउज़र से एक बार डाउनलोड करें, फिर फ़ाइल चुनकर इंस्टॉल करें। 8 GB RAM फ़ोन (जैसे Samsung F15) के लिए छोटा SmolVLM2-500M (~363 MB) अनुशंसित है।",
+        en = "Drishti Mitra has no internet permission; download the selected Apache-2.0 model once in your browser, then select the file to install. For 8 GB RAM phones (like Samsung F15), the compact SmolVLM2-500M (~363 MB) is recommended."
+    )
+
+    val sceneVlmAutoReleaseLabel = SpokenText(
+        hi = "उपयोग के बाद दृश्य मॉडल मेमोरी तुरंत खाली करें (8 GB RAM के लिए)",
+        en = "Release scene model memory after use (recommended for 8 GB RAM)"
+    )
+
+    fun sceneVlmLowRamWarning(totalRamGb: Long): SpokenText = SpokenText(
+        hi = "चेतावनी: इस फ़ोन में कुल ~${totalRamGb} GB RAM है। 2.58 GB Gemma 4 E2B से ऐप बंद हो सकता है; स्थिर चलने के लिए SmolVLM2-500M (~363 MB) चुनें।",
+        en = "Warning: This phone has ~${totalRamGb} GB total RAM. 2.58 GB Gemma 4 E2B can trigger out-of-memory crashes; pick SmolVLM2-500M (~363 MB) for stability."
+    )
+
+    val sceneModelDeleteButton = SpokenText(
+        hi = "इंस्टॉल किया गया दृश्य मॉडल हटाएँ (स्टोरेज व RAM खाली करें)",
+        en = "Remove installed scene model (free storage)"
+    )
+
+    val sceneModelDeletedConfirmation = SpokenText(
+        hi = "दृश्य मॉडल फ़ाइल हटा दी गई है।",
+        en = "Installed scene model removed."
     )
 
     val sceneModelConsentButton = SpokenText(
@@ -555,6 +575,11 @@ object PhraseBook {
     val faceRegisterOffer = SpokenText(
         hi = "सामने कोई नया व्यक्ति है। क्या आप उनका नाम जोड़ना चाहते हैं? हाँ या नहीं बोलें।",
         en = "Someone new. Register them? Say yes or no."
+    )
+
+    val faceRegisterYesNoRetry = SpokenText(
+        hi = "सुनाई नहीं दिया। क्या इनका नाम सेव करें? हाँ या नहीं बोलें।",
+        en = "Didn't catch that. Save this person? Please say yes or no."
     )
 
     val faceRegisterCapturing = SpokenText(
@@ -826,4 +851,40 @@ object PhraseBook {
 
     fun isCancelCommand(transcript: String): Boolean =
         VoiceCommandMatcher.match(transcript) is VoiceCommand.Stop
+
+    // QA & Release Readiness UI strings (Hindi + English)
+    val selfTestButton = SpokenText("सेल्फ़-टेस्ट चलाएँ (Self-Test)", "Self-Test Diagnostics")
+    val selfTestTitle = SpokenText("डिवाइस सेल्फ़-टेस्ट", "Device Self-Test")
+    val selfTestRunButton = SpokenText("स्व-जाँच चलाएँ", "Run Self-Test")
+    val selfTestRunning = SpokenText("जाँच चल रही है...", "Running diagnostics...")
+    val benchmarkButton = SpokenText("बेंचमार्क और सोक टेस्ट (Benchmark)", "Benchmark & Soak Tests")
+    val benchmarkTitle = SpokenText("बेंचमार्क और स्ट्रेस टेस्ट", "Benchmark & Soak Runner")
+    val demoReplaySectionTitle = SpokenText("दोहराव डेमो मोड (वीडियो रीप्ले)", "Repeatable Demo Mode (Video Replay)")
+    val demoPickVideoButton = SpokenText("डेमो वीडियो फ़ाइल चुनें", "Select Demo Video File")
+    val demoStopVideoButton = SpokenText("वीडियो रीप्ले बंद करें (लाइव कैमरा)", "Stop Replay (Restore Live Camera)")
+    val demoReplayStarted = SpokenText(
+        hi = "डेमो वीडियो रीप्ले शुरू हुआ।",
+        en = "Demo video replay started."
+    )
+    val demoReplayStopped = SpokenText(
+        hi = "डेमो वीडियो रीप्ले बंद हुआ। लाइव कैमरा सक्रिय है।",
+        en = "Demo video replay stopped. Live camera active."
+    )
+    val qaExportJsonButton = SpokenText("रिपोर्ट JSON / टेबल सेव करें", "Export Report JSON & Table")
+    val qaShareSummaryButton = SpokenText("टेबल शेयर करें", "Share Readable Table")
+
+    fun selfTestSpokenSummary(passed: Int, failed: Int, firstFix: String?): SpokenText =
+        if (failed == 0) {
+            SpokenText(
+                hi = "सेल्फ़-टेस्ट पूरा। सभी $passed जाँच पास हुईं।",
+                en = "Self-test complete. All $passed checks passed."
+            )
+        } else {
+            val fixEn = firstFix?.let { " First fix: $it" }.orEmpty()
+            val fixHi = firstFix?.let { " पहला सुधार: $it" }.orEmpty()
+            SpokenText(
+                hi = "सेल्फ़-टेस्ट पूरा। $passed पास, $failed विफल।$fixHi",
+                en = "Self-test complete. $passed passed, $failed failed.$fixEn"
+            )
+        }
 }

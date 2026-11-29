@@ -91,8 +91,12 @@ data class YoloTensorLayout(
             }
             val dim1 = outputShape[1]
             val dim2 = outputShape[2]
+            val isStandardCocoChannels1 = (dim1 == 84 || dim1 == 85) && dim2 != 84 && dim2 != 85
+            val isStandardCocoChannels2 = (dim2 == 84 || dim2 == 85) && dim1 != 84 && dim1 != 85
             val outputFormat = when {
                 dim2 == 6 -> OutputFormat.END_TO_END_N_6
+                isStandardCocoChannels1 -> OutputFormat.DENSE_CHANNELS_FIRST
+                isStandardCocoChannels2 -> OutputFormat.DENSE_ANCHORS_FIRST
                 dim1 in 5..256 && dim2 > dim1 -> OutputFormat.DENSE_CHANNELS_FIRST
                 dim2 in 5..256 && dim1 > dim2 -> OutputFormat.DENSE_ANCHORS_FIRST
                 else -> throw IllegalArgumentException(

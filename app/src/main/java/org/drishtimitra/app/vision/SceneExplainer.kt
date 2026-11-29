@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 const val SCENE_TAG = "DrishtiScene"
-const val LITERT_LM_ANDROID_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.10.2"
+const val LITERT_LM_ANDROID_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.16.1"
 
 /**
  * Explicit lifecycle stages for on-device scene explanation diagnostics.
@@ -320,35 +320,56 @@ class SentenceStreamBuffer {
 
 /**
  * Checks whether the device has enough memory headroom to load and run the
- * multi-gigabyte on-device VLM without triggering an Android Low Memory Killer
- * crash.
+ * on-device VLM without triggering an Android Low Memory Killer crash.
  */
 interface MemoryGuard {
     fun hasEnoughMemory(engineAlreadyLoaded: Boolean): Boolean
+
+    fun hasEnoughMemory(engineAlreadyLoaded: Boolean, modelSizeBytes: Long): Boolean =
+        hasEnoughMemory(engineAlreadyLoaded)
 }
 
 class AndroidMemoryGuard(private val context: Context) : MemoryGuard {
 
     companion object {
-        // 2.8 GB minimum total device RAM for loading a 2B VLM on-device
+        // 2.8 GB minimum total device RAM for compact (~363 MB) VLMs
         const val MIN_TOTAL_RAM_BYTES = 2_800L * 1024L * 1024L
-        // 350 MB minimum available RAM before cold-loading the VLM engine
-        const val MIN_COLD_AVAIL_RAM_BYTES = 350L * 1024L * 1024L
-        // 150 MB minimum available RAM when the engine is already memory-mapped
-        const val MIN_WARM_AVAIL_RAM_BYTES = 150L * 1024L * 1024L
+        // 5.5 GB minimum total device RAM for heavy (~2.58 GB) 2B VLMs
+        const val MIN_TOTAL_RAM_HEAVY_BYTES = 5_500L * 1024L * 1024L
+        // Devices reporting < 9.6 GB totalMem (i.e. 6 GB / 8 GB phones like Samsung F15)
+        // must unload the VLM Engine immediately after inference to avoid LMK crashes.
+        const val HIGH_RAM_KEEP_RESIDENT_MB = 9_600L
+
+        const val MIN_COLD_AVAIL_RAM_BYTES = 550L * 1024L * 1024L
+        const val MIN_COLD_AVAIL_RAM_HEAVY_BYTES = 1_400L * 1024L * 1024L
+        const val MIN_WARM_AVAIL_RAM_BYTES = 200L * 1024L * 1024L
+        const val MIN_WARM_AVAIL_RAM_HEAVY_BYTES = 450L * 1024L * 1024L
+
+        fun shouldAutoReleaseAfterUse(context: Context?, modelSizeBytes: Long): Boolean {
+            if (modelSizeBytes > SceneModelStore.COMPACT_MODEL_THRESHOLD_BYTES) return true
+            if (context == null) return false
+            val diag = SceneDiagnosticsCollector.collect(context)
+            return diag.totalRamMb in 1L until HIGH_RAM_KEEP_RESIDENT_MB
+        }
     }
 
-    override fun hasEnoughMemory(engineAlreadyLoaded: Boolean): Boolean {
+    override fun hasEnoughMemory(engineAlreadyLoaded: Boolean): Boolean =
+        hasEnoughMemory(engineAlreadyLoaded, SceneModelStore.EXPECTED_SIZE_BYTES)
+
+    override fun hasEnoughMemory(engineAlreadyLoaded: Boolean, modelSizeBytes: Long): Boolean {
         return try {
             val am = context.getSystemService(ActivityManager::class.java) ?: return true
             val info = ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
             if (info.lowMemory) return false
-            if (info.totalMem in 1 until MIN_TOTAL_RAM_BYTES) return false
-            val requiredAvail = if (engineAlreadyLoaded) {
-                MIN_WARM_AVAIL_RAM_BYTES
-            } else {
-                MIN_COLD_AVAIL_RAM_BYTES
+            val isHeavyModel = modelSizeBytes > SceneModelStore.COMPACT_MODEL_THRESHOLD_BYTES
+            val minTotalRam = if (isHeavyModel) MIN_TOTAL_RAM_HEAVY_BYTES else MIN_TOTAL_RAM_BYTES
+            if (info.totalMem in 1 until minTotalRam) return false
+            val requiredAvail = when {
+                engineAlreadyLoaded && isHeavyModel -> MIN_WARM_AVAIL_RAM_HEAVY_BYTES
+                engineAlreadyLoaded -> MIN_WARM_AVAIL_RAM_BYTES
+                isHeavyModel -> MIN_COLD_AVAIL_RAM_HEAVY_BYTES
+                else -> MIN_COLD_AVAIL_RAM_BYTES
             }
             info.availMem >= requiredAvail
         } catch (_: Throwable) {
@@ -372,12 +393,14 @@ interface SceneExplainer : AutoCloseable {
     ): SceneExplainResult
 
     fun cancel()
+
+    fun releaseMemory() = Unit
 }
 
 /**
  * Low-level runner interface wrapping Google's LiteRT-LM (`com.google.ai.edge.litertlm`)
  * `Engine` and `Conversation` APIs so unit tests can also inject deterministic
- * token streams without loading a 2.58 GB `.litertlm` binary on the JVM.
+ * token streams without loading a `.litertlm` binary on the JVM.
  */
 interface LiteRtLmRunner : AutoCloseable {
     val isInitialized: Boolean
@@ -394,20 +417,24 @@ interface LiteRtLmRunner : AutoCloseable {
     )
 
     fun cancelCurrent()
+
+    fun releaseMemory() = Unit
 }
 
 /**
  * Production [LiteRtLmRunner] using Google AI Edge's official
- * `com.google.ai.edge.litertlm:litertlm-android:0.10.2` Kotlin API (`Engine`,
+ * `com.google.ai.edge.litertlm:litertlm-android:0.16.1` Kotlin API (`Engine`,
  * `EngineConfig`, `Conversation`, `Contents.of(Content.ImageBytes, Content.Text)`).
+ * (Version 0.16.1+ is required for Gemma 4 E2B's multi-signature vision encoder.)
  *
- * Key LiteRT-LM 0.10.2 multimodal requirements:
- * - `maxNumTokens` must be large enough (`2048`) to hold the vision encoder's
- *   256–1024 `<image_soft_token>` embeddings plus the grounded text prompt and output.
- * - `visionBackend`: LiteRT-LM vision encoders run on `Backend.GPU()` on GPU-capable
- *   Android devices and fall back to `Backend.CPU()` if GPU delegate initialization fails.
- * - Multimodal messages pass raw PNG/JPEG bytes via `Content.ImageBytes(imagePngBytes)`
- *   followed by `Content.Text(prompt)` inside `Contents.of(...)`.
+ * Reliability notes for 8 GB Android phones (e.g. MediaTek Dimensity / ARM Mali-G57 GPUs):
+ * - `MAX_NUM_TOKENS = 1024` satisfies LiteRT-LM prefill requirements while cutting
+ *   KV-cache native RAM roughly in half compared to `2048`.
+ * - Runs `Backend.CPU()` for both decoder and vision encoder by default to prevent
+ *   ARM Mali OpenCL `CL_INVALID_COMMAND_QUEUE` / teardown `SIGSEGV` crashes and avoid
+ *   GPU buffer contention with CameraX preview/analysis surfaces.
+ * - Callers can invoke [releaseMemory] immediately after inference to unmap native
+ *   weights before resuming continuous camera object detection.
  */
 class OfficialLiteRtLmRunner(
     private val cacheDir: File,
@@ -415,8 +442,8 @@ class OfficialLiteRtLmRunner(
 ) : LiteRtLmRunner {
 
     companion object {
-        const val LITERTLM_ARTIFACT_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.10.2"
-        const val MAX_NUM_TOKENS = 2048
+        const val LITERTLM_ARTIFACT_VERSION = "com.google.ai.edge.litertlm:litertlm-android:0.16.1"
+        const val MAX_NUM_TOKENS = 1024
     }
 
     private val lock = Any()
@@ -455,15 +482,6 @@ class OfficialLiteRtLmRunner(
         loadedModelPath = null
 
         val candidateConfigs = listOf(
-            "backend=CPU, visionBackend=GPU" to EngineConfig(
-                modelPath = modelFile.absolutePath,
-                backend = Backend.CPU(),
-                visionBackend = Backend.GPU(),
-                audioBackend = null,
-                maxNumTokens = MAX_NUM_TOKENS,
-                maxNumImages = 1,
-                cacheDir = cacheDir.absolutePath
-            ),
             "backend=CPU, visionBackend=CPU" to EngineConfig(
                 modelPath = modelFile.absolutePath,
                 backend = Backend.CPU(),
@@ -558,17 +576,28 @@ class OfficialLiteRtLmRunner(
         }
     }
 
-    override fun close() {
+    override fun releaseMemory() {
         cancelCurrent()
         synchronized(lock) {
             try {
+                activeConversation?.close()
+            } catch (_: Throwable) {
+            }
+            activeConversation = null
+            try {
                 engine?.close()
             } catch (t: Throwable) {
-                Log.w(SCENE_TAG, "Error closing LiteRT-LM engine", t)
+                Log.w(SCENE_TAG, "Error closing LiteRT-LM engine during releaseMemory", t)
             }
             engine = null
             loadedModelPath = null
+            activeBackendSummary = "released"
         }
+        Log.i(SCENE_TAG, "Released LiteRT-LM native Engine weights & KV cache")
+    }
+
+    override fun close() {
+        releaseMemory()
     }
 
     private fun extractText(message: Message): String {
@@ -645,13 +674,20 @@ class LiteRtSceneExplainer(
     private val runner: LiteRtLmRunner,
     private val context: Context? = null,
     private val timeoutMs: Long = DEFAULT_INFERENCE_TIMEOUT_MS,
-    private val allowSimulatedWithoutModelFile: Boolean = false
+    private val allowSimulatedWithoutModelFile: Boolean = false,
+    private val autoReleaseAfterUseProvider: () -> Boolean = { false }
 ) : SceneExplainer {
 
     constructor(
         context: Context,
         modelStore: SceneModelStore = SceneModelStore(context),
-        timeoutMs: Long = DEFAULT_INFERENCE_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_INFERENCE_TIMEOUT_MS,
+        autoReleaseAfterUseProvider: () -> Boolean = {
+            AndroidMemoryGuard.shouldAutoReleaseAfterUse(
+                context.applicationContext,
+                modelStore.resolveInstalledModelFile()?.length() ?: 0L
+            )
+        }
     ) : this(
         modelStore = modelStore,
         memoryGuard = AndroidMemoryGuard(context.applicationContext),
@@ -660,12 +696,13 @@ class LiteRtSceneExplainer(
             context = context.applicationContext
         ),
         context = context.applicationContext,
-        timeoutMs = timeoutMs
+        timeoutMs = timeoutMs,
+        autoReleaseAfterUseProvider = autoReleaseAfterUseProvider
     )
 
     companion object {
         const val DEFAULT_INFERENCE_TIMEOUT_MS = 45_000L
-        private const val MAX_IMAGE_DIMENSION = 512
+        private const val MAX_IMAGE_DIMENSION = 384
 
         fun encodeBitmapToPngBytes(bitmap: Bitmap): ByteArray {
             val w = bitmap.width
@@ -760,8 +797,9 @@ class LiteRtSceneExplainer(
             }
         }
 
+        val fileSizeBytes = if (modelFile.exists()) modelFile.length() else 0L
         val fileSizeMb = if (modelFile.exists()) {
-            (modelFile.length() / (1024L * 1024L)).coerceAtLeast(1L)
+            (fileSizeBytes / (1024L * 1024L)).coerceAtLeast(1L)
         } else {
             0L
         }
@@ -771,17 +809,27 @@ class LiteRtSceneExplainer(
             fileSizeMb
         )
 
-        if (!memoryGuard.hasEnoughMemory(engineAlreadyLoaded = runner.isInitialized)) {
+        if (!memoryGuard.hasEnoughMemory(
+                engineAlreadyLoaded = runner.isInitialized,
+                modelSizeBytes = fileSizeBytes
+            )
+        ) {
             val sys = SceneDiagnosticsCollector.collect(context)
             reportStage(
                 SceneStage.ERROR,
                 "MemoryGuard rejected VLM load/run (${sys.formatSummary()})"
             )
-            runner.close()
+            runner.releaseMemory()
             return SceneExplainResult.LowMemory
         }
 
-        val prompt = ScenePromptBuilder.buildPrompt(currentDetections, language)
+        val resolvedChoice = SceneVlmChoice.fromFilename(modelFile.name)
+        val effectivePromptLanguage = if (resolvedChoice == SceneVlmChoice.SMOLVLM2_500M) {
+            AppLanguage.ENGLISH
+        } else {
+            language
+        }
+        val prompt = ScenePromptBuilder.buildPrompt(currentDetections, effectivePromptLanguage)
         val sentenceBuffer = SentenceStreamBuffer()
         val emittedSentences = mutableListOf<String>()
         var modelLoadMs = 0L
@@ -887,6 +935,7 @@ class LiteRtSceneExplainer(
             }
         } catch (timeout: TimeoutCancellationException) {
             runner.cancelCurrent()
+            runner.releaseMemory()
             val elapsedMs = (SystemClock.elapsedRealtime() - requestStartMs).coerceAtLeast(timeoutMs)
             reportStage(
                 SceneStage.TIMEOUT,
@@ -897,9 +946,13 @@ class LiteRtSceneExplainer(
             SceneExplainResult.TimedOut(timeoutMs)
         } catch (cancelEx: CancellationException) {
             runner.cancelCurrent()
+            if (autoReleaseAfterUseProvider()) {
+                runner.releaseMemory()
+            }
             reportStage(SceneStage.CANCELLED, "Scene explanation cancelled", 0L)
             SceneExplainResult.Cancelled
         } catch (loadEx: SceneModelLoadException) {
+            runner.releaseMemory()
             val reason = loadEx.message ?: "Model failed to load"
             reportStage(
                 SceneStage.MODEL_LOAD_FAILED,
@@ -916,15 +969,19 @@ class LiteRtSceneExplainer(
                 oom
             )
             try {
-                runner.close()
+                runner.releaseMemory()
             } catch (_: Throwable) {
             }
             SceneExplainResult.LowMemory
         } catch (t: Throwable) {
             if (cancelled.get()) {
+                if (autoReleaseAfterUseProvider()) {
+                    runner.releaseMemory()
+                }
                 reportStage(SceneStage.CANCELLED, "Scene explanation cancelled")
                 SceneExplainResult.Cancelled
             } else {
+                runner.releaseMemory()
                 val reason = t.message ?: "VLM error"
                 reportStage(
                     SceneStage.ERROR,
@@ -934,12 +991,22 @@ class LiteRtSceneExplainer(
                 )
                 SceneExplainResult.Failure(reason)
             }
+        } finally {
+            val shouldRelease = autoReleaseAfterUseProvider() ||
+                AndroidMemoryGuard.shouldAutoReleaseAfterUse(context, fileSizeBytes)
+            if (shouldRelease && runner.isInitialized) {
+                runner.releaseMemory()
+            }
         }
     }
 
     override fun cancel() {
         cancelled.set(true)
         runner.cancelCurrent()
+    }
+
+    override fun releaseMemory() {
+        runner.releaseMemory()
     }
 
     override fun close() {

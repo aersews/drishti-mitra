@@ -158,5 +158,90 @@ class DetectorEvaluatorTest {
         assertEquals(0.0, personMetrics.recall!!, 0.001)
     }
 
+    @Test
+    fun `evaluator computes distance band exact and within one accuracy and exports clean json`() {
+        val root = tempFolder.newFolder("distance_eval")
+        val imgExact = File(root, "exact.png")
+        val imgOffByOne = File(root, "off1.png")
+        val imgOffByTwo = File(root, "off2.png")
+        writeTestPng(imgExact, 0xFF101010.toInt())
+        writeTestPng(imgOffByOne, 0xFF202020.toInt())
+        writeTestPng(imgOffByTwo, 0xFF303030.toInt())
+
+        File(root, "annotations.csv").writeText(
+            """
+            filename,label,left,top,right,bottom,distance_band
+            exact.png,chair,0.20,0.30,0.60,0.80,CLOSE
+            off1.png,chair,0.20,0.30,0.60,0.80,VERY_CLOSE
+            off2.png,chair,0.20,0.30,0.60,0.80,FAR
+            """.trimIndent()
+        )
+
+        var idx = 0
+        val detector = object : Detector {
+            override val modelId = "dist_model"
+            override val modelDescription = "Distance Test Model"
+            override val assetPath = "none"
+            override fun detect(bitmap: Bitmap): List<DetectedObject> {
+                val predictedBand = when (idx++) {
+                    0 -> DistanceBand.CLOSE       // exact + within 1
+                    1 -> DistanceBand.CLOSE       // off by 1 urgency band -> within 1 only
+                    else -> DistanceBand.VERY_CLOSE // off by 3 urgency bands -> miss both
+                }
+                return listOf(
+                    DetectedObject(
+                        kind = ObjectKind.CHAIR,
+                        confidence = 0.9f,
+                        box = NormalizedBox(0.20f, 0.30f, 0.60f, 0.80f),
+                        direction = Direction.AHEAD,
+                        distance = predictedBand,
+                        isPathObstacle = true
+                    )
+                )
+            }
+            override fun close() = Unit
+        }
+
+        val evaluator = DetectorEvaluator()
+        val report = evaluator.evaluateFolder(root, detector)
+
+        assertEquals(3, report.distanceBandEvaluated)
+        assertEquals(1, report.distanceBandExactMatches)
+        assertEquals(2, report.distanceBandWithinOneMatches)
+        assertEquals(1.0 / 3.0, report.distanceBandExactAccuracy!!, 0.001)
+        assertEquals(2.0 / 3.0, report.distanceBandWithinOneAccuracy!!, 0.001)
+
+        val jsonStr = DetectorEvaluator.exportReportsToJson(
+            reports = listOf(report),
+            deviceManufacturer = "TestOEM",
+            deviceModel = "PhoneX",
+            androidRelease = "15",
+            sdkInt = 35
+        )
+        val parsed = org.json.JSONObject(jsonStr)
+        assertEquals("PhoneX", parsed.getString("deviceModel"))
+        assertEquals("15", parsed.getString("androidRelease"))
+        val arr = parsed.getJSONArray("reports")
+        assertEquals(1, arr.length())
+        assertEquals(3, arr.getJSONObject(0).getInt("distanceBandEvaluated"))
+        assertEquals(1, arr.getJSONObject(0).getInt("distanceBandExactMatches"))
+        assertEquals(2, arr.getJSONObject(0).getInt("distanceBandWithinOneMatches"))
+    }
+
+    @Test
+    fun `sidecar folder format parses normalized boxes and distance band`() {
+        val root = tempFolder.newFolder("sidecar_eval")
+        val chairDir = File(root, "chair").apply { mkdirs() }
+        writeTestPng(File(chairDir, "scene1.png"), 0xFF0000FF.toInt())
+        File(chairDir, "scene1.txt").writeText("chair 0.1 0.2 0.8 0.9 VERY_CLOSE\n")
+
+        val evaluator = DetectorEvaluator()
+        val samples = evaluator.loadSamplesFromFolder(root)
+        assertEquals(1, samples.size)
+        assertEquals(1, samples[0].groundTruth.size)
+        assertEquals(ObjectKind.CHAIR, samples[0].groundTruth[0].kind)
+        assertEquals(DistanceBand.VERY_CLOSE, samples[0].groundTruth[0].expectedDistance)
+    }
+
     private fun assertTrue(condition: Boolean) = org.junit.Assert.assertTrue(condition)
 }

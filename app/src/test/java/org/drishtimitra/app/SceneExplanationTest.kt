@@ -309,4 +309,65 @@ class SceneExplanationTest {
         primaryDir.deleteRecursively()
         fallbackDir.deleteRecursively()
     }
+
+    @Test
+    fun safetySanitizerBlocksDiverseSafeAndClearPhrasingsInPostFilter() {
+        val unsafeVariants = listOf(
+            "Everything is safe to walk forward." to AppLanguage.ENGLISH,
+            "There is no obstacle in front of you." to AppLanguage.ENGLISH,
+            "Path looks free of obstacles." to AppLanguage.ENGLISH,
+            "All clear ahead, keep walking." to AppLanguage.ENGLISH,
+            "सामने चलने के लिए सुरक्षित है।" to AppLanguage.HINDI,
+            "आगे रास्ता साफ है, बिना किसी बाधा के।" to AppLanguage.HINDI
+        )
+        for ((raw, lang) in unsafeVariants) {
+            val filtered = SceneSafetySanitizer.sanitizeSentence(raw, lang)
+            val lower = filtered.lowercase()
+            assertFalse("Post-filter leaked 'safe' in: $filtered", lower.contains("safe"))
+            assertFalse("Post-filter leaked 'clear' in: $filtered", lower.contains("clear"))
+            assertFalse("Post-filter leaked 'no obstacle' in: $filtered", lower.contains("no obstacle"))
+            assertFalse("Post-filter leaked 'सुरक्षित' in: $filtered", filtered.contains("सुरक्षित"))
+            assertFalse("Post-filter leaked 'रास्ता साफ' in: $filtered", filtered.contains("रास्ता साफ"))
+        }
+    }
+
+    @Test
+    fun cancelSceneExplanationStopsActiveStreamAndUnpausesAnalyzer() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = org.drishtimitra.app.ui.DrishtiViewModel(app)
+        var cancelCalled = false
+        val slowExplainer = object : org.drishtimitra.app.vision.SceneExplainer {
+            override val isModelInstalled = true
+            override suspend fun explainScene(
+                frameBitmap: Bitmap,
+                currentDetections: List<TrackedObject>,
+                language: AppLanguage,
+                onSentence: (String, Boolean) -> Unit,
+                onStage: (SceneStage, String, Long) -> Unit
+            ): SceneExplainResult {
+                delay(5_000L)
+                return SceneExplainResult.Cancelled
+            }
+            override fun cancel() {
+                cancelCalled = true
+            }
+            override fun close() = Unit
+        }
+
+        vm.setSceneExplainerForTesting(slowExplainer)
+        vm.openSceneDebug()
+        vm.explainScene()
+
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertTrue(vm.uiState.value.isExplainingScene)
+        assertTrue(vm.cameraAnalyzer.isPaused)
+
+        vm.cancelSceneExplanation()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        assertTrue(cancelCalled)
+        assertFalse(vm.uiState.value.isExplainingScene)
+        assertFalse(vm.cameraAnalyzer.isPaused)
+        assertEquals(SceneStage.CANCELLED, vm.uiState.value.sceneCurrentStage)
+    }
 }

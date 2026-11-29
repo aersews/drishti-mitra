@@ -3,8 +3,8 @@ Copyright 2026 Drishti Mitra contributors
 
 This product includes software and model weights developed by third parties:
 
-1. MediaPipe Tasks Vision
-   Copyright 2023 The MediaPipe Authors
+1. MediaPipe Tasks Vision (com.google.mediapipe:tasks-vision:0.10.35)
+   Copyright 2023-2026 The MediaPipe Authors / Google LLC
    Licensed under the Apache License, Version 2.0.
    https://github.com/google-ai-edge/mediapipe
 
@@ -14,7 +14,7 @@ This product includes software and model weights developed by third parties:
    Model source:
    https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite
    The model file in app/src/main/assets/efficientdet_lite2_int8.tflite
-   has SHA-256:
+   (7,515,971 bytes) has SHA-256:
    b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896
 
 3. MediaPipe BlazeFace short-range face detection model (float16)
@@ -26,18 +26,19 @@ This product includes software and model weights developed by third parties:
    (229,746 bytes) has SHA-256:
    b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f
 
-4. Google AI Edge LiteRT-LM Android SDK (com.google.ai.edge.litertlm:litertlm-android:0.10.2)
-   Copyright 2025 Google LLC
+4. Google AI Edge LiteRT-LM Android SDK (com.google.ai.edge.litertlm:litertlm-android:0.16.1)
+   Copyright 2025-2026 Google LLC
    Licensed under the Apache License, Version 2.0.
    https://github.com/google-ai-edge/LiteRT-LM
 
-5. Gemma 4 E2B Instruction-Tuned LiteRT-LM model (gemma-4-E2B-it.litertlm, optional on-device download/sideload)
-   Copyright 2026 Google LLC
+5. Gemma 4 E2B Instruction-Tuned LiteRT-LM & SmolVLM2-500M LiteRT-LM models
+   (gemma-4-E2B-it.litertlm / SmolVLM2-500M.litertlm, optional on-device download/sideload)
    Licensed under the Apache License, Version 2.0.
-   Model source:
+   Model sources:
+   https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm
    https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm
-   Expected file size: 2,588,147,712 bytes
-   SHA-256:
+   Gemma 4 E2B expected file size: 2,588,147,712 bytes
+   Gemma 4 E2B SHA-256:
    181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c
 
 6. Google ML Kit Text Recognition Bundled Devanagari & Latin (com.google.mlkit:text-recognition-devanagari:16.0.1)
@@ -49,10 +50,13 @@ This product includes software and model weights developed by third parties:
    https://dl.google.com/dl/android/maven2/com/google/mlkit/text-recognition-bundled-common/17.0.0/text-recognition-bundled-common-17.0.0.aar
    SHA-256: fb1d4e26d69125659b6f5a94f03cce145544b0116807d04333335a9775636e05
 
-7. AndroidX, Jetpack Compose, CameraX
-   Copyright The Android Open Source Project
+7. AndroidX, Jetpack Compose, CameraX, and Kotlin Standard / Coroutines Libraries
+   (androidx.activity:activity-compose, androidx.core:core-ktx, androidx.lifecycle:*,
+    androidx.camera:*, androidx.compose:*, org.jetbrains.kotlinx:kotlinx-coroutines-android)
+   Copyright The Android Open Source Project / JetBrains s.r.o.
    Licensed under the Apache License, Version 2.0.
    https://developer.android.com/jetpack
+   https://github.com/Kotlin/kotlinx.coroutines
 
 8. Plus Jakarta Sans font
    Copyright 2020 The Plus Jakarta Sans Project Authors
@@ -88,5 +92,18 @@ This product includes software and model weights developed by third parties:
     is used. You MUST remove app/src/main/assets/yolo26n.tflite (and disable or
     remove the YOLO26n detector option) before distributing any commercial or
     closed-source release.
+
+12. Unit & Local JVM Test Dependencies (testImplementation only; NOT packaged in release APK)
+    - JUnit 4 (junit:junit:4.13.2) — Eclipse Public License 1.0 (EPL-1.0)
+      https://junit.org/junit4/
+    - Robolectric (org.robolectric:robolectric:4.16.1) — MIT License / Apache-2.0
+      https://robolectric.org/
+    - AndroidX Test & Compose UI Test (androidx.test.*, androidx.compose.ui:ui-test-junit4) — Apache-2.0
+      https://developer.android.com/training/testing
+
+13. Optional User-Supplied Face Embedding Weights (`face_embedder.tflite`, NOT bundled)
+    No face-embedding weights are distributed with Drishti Mitra due to
+    non-commercial training dataset restrictions on public face models
+    (MS-Celeb-1M, MS1MV2/V3, Glint360K, WebFace260M). See MODEL_CARD.md.
 
 The full Apache License, Version 2.0 is in LICENSE.

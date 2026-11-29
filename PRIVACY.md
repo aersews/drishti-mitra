@@ -1,17 +1,21 @@
 # Drishti Mitra Privacy Notice
 
-Last updated: 28 November 2026
+Last updated: 29 November 2026
 
 Drishti Mitra is designed to work without collecting or transmitting personal data off the device.
 
 ## What the app uses
 
-- **Camera.** Camera frames are delivered through the local `FrameSource`
-  pipeline and analysed on the phone to find nearby objects. Frames are held in
-  memory, converted for the on-device model, and released. No full camera frame
-  or video is saved by Drishti Mitra. (A stub `RemoteCameraFrameSource` exists
-  in code for future wearable camera research, but it opens no network or
-  Bluetooth connections and requests no permissions.)
+- **Camera & Repeatable Video Replay Demo Mode.** Camera frames are delivered
+  through the local `FrameSource` pipeline and analysed on the phone to find
+  nearby objects. Frames are held in memory, converted for the on-device model,
+  and released. No full camera frame or video is saved to storage by Drishti
+  Mitra. In QA/Demo setups, `VideoReplayFrameSource` can replay a user-chosen
+  local video via Android's `ACTION_OPEN_DOCUMENT` single-file read grant
+  (requiring zero storage permissions) without writing extracted frames to
+  disk. (A stub `RemoteCameraFrameSource` exists in code for future wearable
+  camera research, but it opens no network or Bluetooth connections and requests
+  no permissions.)
 - **Microphone.** The microphone is used only after the user taps **Voice** (or
   when answering a spoken yes/no prompt during an opt-in Known People
   registration). The app does not save audio. Android's speech-recognition
@@ -30,12 +34,20 @@ The app stores local preferences on the phone:
 - whether the introduction has been completed;
 - whether the user has enabled the optional one-time scene model setup in Settings;
 - whether the user has explicitly consented to enable Known People (off by default)
-  and whether optional `64x64` thumbnails are enabled.
+  and whether optional `64x64` thumbnails are enabled;
+- the selected on-device object detector model (`EfficientDet-Lite2` or `YOLO26n`).
+
+When the user explicitly taps **Export Report JSON & Table** inside the QA
+**Benchmark** or **Debug Evaluation** screens, summary telemetry metrics (latency,
+FPS, memory, thermal, battery %, and aggregate precision/recall JSON—never
+camera frames, audio, or face data) are saved locally inside the app's private
+external files directory (`files/benchmarks/` or `files/eval_dataset/`) until the
+user shares or deletes them.
 
 ### Optional Scene Explanation Model (Phase 2)
 
-If the user chooses to install the optional on-device scene explanation model
-(`gemma-4-E2B-it.litertlm`, Apache-2.0), the `.litertlm` model file is stored
+If the user chooses to install an optional on-device scene explanation model
+(`SmolVLM2-500M.litertlm` or `gemma-4-E2B-it.litertlm`, Apache-2.0), the `.litertlm` model file is stored
 locally in the app's private `files/models/` directory. Because Drishti Mitra
 declares **no `INTERNET` permission** in the main app, the user downloads the
 model file once using their phone's browser (or sideloads it via USB/ADB) after
@@ -43,7 +55,7 @@ explicit consent in Settings, and selects the downloaded file via the Android
 system document picker (`ACTION_OPEN_DOCUMENT`), which grants one-file read
 access without requiring broad storage permissions.
 
-All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`)
+All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`)
 and on-device text recognition (`com.google.mlkit:text-recognition-devanagari:16.0.1`,
 which statically bundles both Devanagari and Latin OCR models inside the APK)
 run 100% locally on the device. Camera snapshots taken on long-press or when

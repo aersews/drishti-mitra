@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -144,6 +145,7 @@ fun MainScreen(
                     }
                 )
                 .semantics {
+                    contentDescription = if (state.isExplainingScene) stopHint else longPressHint
                     onLongClick(label = longPressHint) {
                         onExplainScene()
                         true
@@ -215,6 +217,7 @@ fun MainScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 56.dp)
                             .testTag("camera_retry_button")
                             .semantics { contentDescription = PhraseBook.tryAgain.forLanguage(language) },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),

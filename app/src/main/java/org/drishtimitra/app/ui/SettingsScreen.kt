@@ -2,7 +2,6 @@ package org.drishtimitra.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,8 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +54,9 @@ import org.drishtimitra.app.ui.theme.Success
 import org.drishtimitra.app.ui.theme.SurfaceRaised
 import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.ui.theme.TextSecondary
+import org.drishtimitra.app.vision.AndroidMemoryGuard
 import org.drishtimitra.app.vision.DetectorModelChoice
+import org.drishtimitra.app.vision.SceneVlmChoice
 
 @Composable
 fun SettingsScreen(
@@ -67,6 +71,9 @@ fun SettingsScreen(
     onOpenPhoneSettings: () -> Unit,
     onOpenSpeechSettings: () -> Unit,
     onGrantSceneModelConsent: () -> Unit = {},
+    onSetSceneVlmChoice: (SceneVlmChoice) -> Unit = {},
+    onSetAutoReleaseSceneModel: (Boolean) -> Unit = {},
+    onDeleteSceneModel: () -> Unit = {},
     onOpenSceneModelBrowserDownload: () -> Unit = {},
     onSelectSceneModelFile: () -> Unit = {},
     onSetKnownPeopleEnabled: (Boolean) -> Unit = {},
@@ -75,7 +82,11 @@ fun SettingsScreen(
     onOpenVoiceDebug: () -> Unit = {},
     onOpenFaceDebug: () -> Unit = {},
     onOpenSceneDebug: () -> Unit = {},
-    onOpenDebugEvaluation: () -> Unit = {}
+    onOpenDebugEvaluation: () -> Unit = {},
+    onOpenSelfTest: () -> Unit = {},
+    onOpenBenchmark: () -> Unit = {},
+    onPickDemoVideo: () -> Unit = {},
+    onStopDemoVideo: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -163,6 +174,7 @@ fun SettingsScreen(
                                 onClick = { onSetSpeed(speed) },
                                 label = { Text(speed.label(language)) },
                                 modifier = Modifier
+                                    .widthIn(min = 56.dp)
                                     .heightIn(min = 52.dp)
                                     .testTag("settings_speed_${speed.name.lowercase()}"),
                                 colors = FilterChipDefaults.filterChipColors(
@@ -300,6 +312,48 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = if (state.sceneModelInstalled) Success else Amber
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LanguageChip(
+                            label = "SmolVLM2 (~363 MB)",
+                            selected = state.sceneVlmChoice == SceneVlmChoice.SMOLVLM2_500M,
+                            testTag = "settings_scene_vlm_smolvlm2_500m",
+                            onClick = { onSetSceneVlmChoice(SceneVlmChoice.SMOLVLM2_500M) }
+                        )
+                        LanguageChip(
+                            label = "Gemma 4 (~2.58 GB)",
+                            selected = state.sceneVlmChoice == SceneVlmChoice.GEMMA4_E2B,
+                            testTag = "settings_scene_vlm_gemma4_e2b",
+                            onClick = { onSetSceneVlmChoice(SceneVlmChoice.GEMMA4_E2B) }
+                        )
+                    }
+                    Text(
+                        text = if (language == AppLanguage.HINDI) {
+                            state.sceneVlmChoice.shortDescriptionHi
+                        } else {
+                            state.sceneVlmChoice.shortDescriptionEn
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.testTag("settings_scene_vlm_description")
+                    )
+                    if (
+                        state.sceneVlmChoice == SceneVlmChoice.GEMMA4_E2B &&
+                        state.deviceTotalRamMb in 1L until AndroidMemoryGuard.HIGH_RAM_KEEP_RESIDENT_MB
+                    ) {
+                        val approxGb = ((state.deviceTotalRamMb + 512L) / 1024L).coerceAtLeast(1L)
+                        Text(
+                            text = PhraseBook.sceneVlmLowRamWarning(approxGb).forLanguage(language),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Danger,
+                            modifier = Modifier.testTag("settings_scene_vlm_low_ram_warning")
+                        )
+                    }
+                    ToggleRow(
+                        title = PhraseBook.sceneVlmAutoReleaseLabel.forLanguage(language),
+                        checked = state.autoReleaseSceneModelAfterUse,
+                        onCheckedChange = onSetAutoReleaseSceneModel,
+                        testTag = "settings_scene_auto_release"
+                    )
                     Text(
                         text = state.sceneModelStatusText.ifBlank {
                             if (state.sceneModelInstalled) {
@@ -367,6 +421,20 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        if (state.sceneModelInstalled && !state.sceneModelImporting) {
+                            OutlinedButton(
+                                onClick = onDeleteSceneModel,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .testTag("settings_scene_model_delete_button"),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(2.dp, Danger),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)
+                            ) {
+                                Text(PhraseBook.sceneModelDeleteButton.forLanguage(language))
+                            }
+                        }
                     }
                     if (state.sceneModelSideloadPath.isNotBlank()) {
                         Text(
@@ -397,7 +465,7 @@ fun SettingsScreen(
                         color = Info
                     )
                     Text(
-                        text = "${state.detectorModelChoice.displayLabelEn} · Gemma 4 E2B · ML Kit OCR · BlazeFace",
+                        text = "${state.detectorModelChoice.displayLabelEn} · ${state.sceneVlmChoice.filename} · ML Kit OCR · BlazeFace",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )
@@ -484,6 +552,89 @@ fun SettingsScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
                 ) {
                     Text(PhraseBook.speechSettings.forLanguage(language))
+                }
+
+                SectionCard(
+                    borderColor = if (state.videoReplayProgress.isPlaying) Success else Border
+                ) {
+                    Text(
+                        text = PhraseBook.demoReplaySectionTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.videoReplayProgress.isPlaying) Success else Amber
+                    )
+                    if (state.videoReplayProgress.sourceLabel.isNotBlank() || state.videoReplayProgress.isPlaying) {
+                        val p = state.videoReplayProgress
+                        Text(
+                            text = "${p.sourceLabel} · Frame ${p.currentFrameIndex}/${p.totalFrames} (${p.elapsedMs / 1000L}s/${p.durationMs / 1000L}s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (p.isPlaying) Success else TextSecondary,
+                            modifier = Modifier.testTag("settings_demo_replay_status")
+                        )
+                    }
+                    if (state.videoReplayProgress.errorText.isNotBlank()) {
+                        Text(
+                            text = state.videoReplayProgress.errorText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Danger
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onPickDemoVideo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("settings_demo_pick_video"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(2.dp, Amber),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)
+                    ) {
+                        Text(PhraseBook.demoPickVideoButton.forLanguage(language))
+                    }
+                    if (state.videoReplayProgress.isPlaying) {
+                        Button(
+                            onClick = onStopDemoVideo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("settings_demo_stop_video"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = TextPrimary)
+                        ) {
+                            Text(
+                                text = PhraseBook.demoStopVideoButton.forLanguage(language),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onOpenSelfTest,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_self_test"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Success, contentColor = OnAmber)
+                ) {
+                    Text(
+                        text = PhraseBook.selfTestButton.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenBenchmark,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_benchmark"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(2.dp, Amber),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)
+                ) {
+                    Text(PhraseBook.benchmarkButton.forLanguage(language))
                 }
 
                 OutlinedButton(
@@ -574,6 +725,7 @@ private fun LanguageChip(
             null
         },
         modifier = Modifier
+            .widthIn(min = 64.dp)
             .heightIn(min = 54.dp)
             .testTag(testTag),
         colors = FilterChipDefaults.filterChipColors(
@@ -602,10 +754,15 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .heightIn(min = 56.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
             .padding(vertical = 4.dp)
             .testTag(testTag)
-            .semantics { contentDescription = title },
+            .semantics(mergeDescendants = true) { contentDescription = title },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -617,7 +774,7 @@ private fun ToggleRow(
         )
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = OnAmber,
                 checkedTrackColor = Amber,
