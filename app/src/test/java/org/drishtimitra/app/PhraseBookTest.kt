@@ -1,13 +1,14 @@
 package org.drishtimitra.app
 
-import org.drishtimitra.app.domain.AppLanguage
 import org.drishtimitra.app.domain.Direction
 import org.drishtimitra.app.domain.DistanceBand
 import org.drishtimitra.app.domain.NormalizedBox
 import org.drishtimitra.app.domain.ObjectKind
 import org.drishtimitra.app.domain.PhraseBook
 import org.drishtimitra.app.domain.TrackedObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +60,16 @@ class PhraseBookTest {
             PhraseBook.debugEvalSummary(0, 0L).en,
             PhraseBook.debugEvalSummary(12, 38L).hi,
             PhraseBook.debugEvalSummary(12, 38L).en,
+            PhraseBook.debugFaceEvalTitle.hi,
+            PhraseBook.debugFaceEvalTitle.en,
+            PhraseBook.debugFaceEvalRun.hi,
+            PhraseBook.debugFaceEvalRun.en,
+            PhraseBook.debugFaceEvalNoImages.hi,
+            PhraseBook.debugFaceEvalNoImages.en,
+            PhraseBook.debugFaceEvalSummary(0).hi,
+            PhraseBook.debugFaceEvalSummary(0).en,
+            PhraseBook.debugFaceEvalSummary(10).hi,
+            PhraseBook.debugFaceEvalSummary(10).en,
             PhraseBook.sceneExplainingPausedAlerts.hi,
             PhraseBook.sceneExplainingPausedAlerts.en,
             PhraseBook.sceneModelNotInstalled.hi,
@@ -114,7 +125,53 @@ class PhraseBookTest {
             PhraseBook.readTextCutOffMultiple.hi,
             PhraseBook.readTextCutOffMultiple.en,
             PhraseBook.readTextError.hi,
-            PhraseBook.readTextError.en
+            PhraseBook.readTextError.en,
+            PhraseBook.knownPeopleSectionTitle.hi,
+            PhraseBook.knownPeopleSectionTitle.en,
+            PhraseBook.knownPeopleConsentNotice.hi,
+            PhraseBook.knownPeopleConsentNotice.en,
+            PhraseBook.knownPeopleEnableButton.hi,
+            PhraseBook.knownPeopleEnableButton.en,
+            PhraseBook.knownPeopleDisableButton.hi,
+            PhraseBook.knownPeopleDisableButton.en,
+            PhraseBook.knownPeopleEnabledConfirmation.hi,
+            PhraseBook.knownPeopleEnabledConfirmation.en,
+            PhraseBook.knownPeopleDisabledConfirmation.hi,
+            PhraseBook.knownPeopleDisabledConfirmation.en,
+            PhraseBook.faceRegisterOffer.hi,
+            PhraseBook.faceRegisterOffer.en,
+            PhraseBook.faceRegisterCapturing.hi,
+            PhraseBook.faceRegisterCapturing.en,
+            PhraseBook.faceRegisterAskName.hi,
+            PhraseBook.faceRegisterAskName.en,
+            PhraseBook.faceRegisterNameRetry.hi,
+            PhraseBook.faceRegisterNameRetry.en,
+            PhraseBook.faceRegisterRetryOrCaregiver.hi,
+            PhraseBook.faceRegisterRetryOrCaregiver.en,
+            PhraseBook.faceRegisterDeclined.hi,
+            PhraseBook.faceRegisterDeclined.en,
+            PhraseBook.faceRegisterSuppressedToday.hi,
+            PhraseBook.faceRegisterSuppressedToday.en,
+            PhraseBook.faceRegisterTimeout.hi,
+            PhraseBook.faceRegisterTimeout.en,
+            PhraseBook.faceRegisterConfirmName("राहुल").hi,
+            PhraseBook.faceRegisterConfirmName("Rahul").en,
+            PhraseBook.faceRegisteredSuccess("राहुल").hi,
+            PhraseBook.faceRegisteredSuccess("Rahul").en,
+            PhraseBook.looksLikePerson("राहुल", Direction.AHEAD, DistanceBand.CLOSE).hi,
+            PhraseBook.looksLikePerson("Rahul", Direction.AHEAD, DistanceBand.CLOSE).en,
+            PhraseBook.faceForgetConfirmPrompt("राहुल").hi,
+            PhraseBook.faceForgetConfirmPrompt("Rahul").en,
+            PhraseBook.faceForgotConfirmation("राहुल").hi,
+            PhraseBook.faceForgotConfirmation("Rahul").en,
+            PhraseBook.faceNotFoundToForget("राहुल").hi,
+            PhraseBook.faceNotFoundToForget("Rahul").en,
+            PhraseBook.faceDeleteEveryoneConfirmPrompt.hi,
+            PhraseBook.faceDeleteEveryoneConfirmPrompt.en,
+            PhraseBook.faceDeletedEveryoneConfirmation.hi,
+            PhraseBook.faceDeletedEveryoneConfirmation.en,
+            PhraseBook.faceDeleteCancelledConfirmation.hi,
+            PhraseBook.faceDeleteCancelledConfirmation.en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {
@@ -133,6 +190,13 @@ class PhraseBookTest {
                 assertFalse("Unexpected '$word' in: $text", lower.contains(word))
             }
         }
+    }
+
+    @Test
+    fun `known person announcement always uses tentative looks like wording`() {
+        val text = PhraseBook.looksLikePerson("प्रिया", Direction.LEFT, DistanceBand.CLOSE)
+        assertTrue(text.hi.startsWith("शायद प्रिया"))
+        assertTrue(text.en.startsWith("Looks like प्रिया"))
     }
 
     @Test
@@ -181,5 +245,20 @@ class PhraseBookTest {
         assertTrue(PhraseBook.isReadTextCommand("read text"))
         assertTrue(PhraseBook.isReadTextCommand("what does it say"))
         assertFalse(PhraseBook.isReadTextCommand("hello"))
+
+        assertTrue(PhraseBook.isTurnOffFaceRecognitionCommand("चेहरा पहचान बंद करो"))
+        assertTrue(PhraseBook.isTurnOffFaceRecognitionCommand("turn off face recognition"))
+        assertTrue(PhraseBook.isDeleteEveryoneCommand("सबको हटाओ"))
+        assertTrue(PhraseBook.isDeleteEveryoneCommand("delete everyone"))
+        assertEquals("राहुल", PhraseBook.parseForgetPersonCommand("राहुल को भूल जाओ"))
+        assertEquals("Amit", PhraseBook.parseForgetPersonCommand("forget Amit"))
+        assertNull(PhraseBook.parseForgetPersonCommand("delete everyone"))
+
+        assertTrue(PhraseBook.isYesResponse("हाँ"))
+        assertTrue(PhraseBook.isYesResponse("yes"))
+        assertTrue(PhraseBook.isNoResponse("नहीं"))
+        assertTrue(PhraseBook.isNoResponse("no"))
+        assertTrue(PhraseBook.isDontAskTodayResponse("आज फिर मत पूछो"))
+        assertTrue(PhraseBook.isDontAskTodayResponse("don't ask again today"))
     }
 }

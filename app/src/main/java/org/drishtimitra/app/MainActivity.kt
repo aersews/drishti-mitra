@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.drishtimitra.app.ui.CaregiverScreen
 import org.drishtimitra.app.ui.DebugEvaluationScreen
 import org.drishtimitra.app.ui.DrishtiViewModel
 import org.drishtimitra.app.ui.MainScreen
@@ -155,12 +156,17 @@ fun DrishtiApp(
     when (state.screen) {
         Screen.ONBOARDING -> OnboardingScreen(
             language = state.spokenLanguage,
+            knownPeopleEnabled = state.knownPeopleEnabled,
             onListenAgain = viewModel::speakOnboarding,
             onStart = {
                 viewModel.completeOnboarding()
                 if (!hasCamera) requestCamera()
             },
-            onToggleLanguage = viewModel::toggleLanguage
+            onToggleLanguage = viewModel::toggleLanguage,
+            onListenKnownPeopleConsent = viewModel::speakKnownPeopleConsent,
+            onSetKnownPeopleConsent = { enabled ->
+                viewModel.setKnownPeopleEnabled(enabled, announce = true)
+            }
         )
 
         Screen.MAIN -> {
@@ -215,7 +221,30 @@ fun DrishtiApp(
                     modelFilePickerLauncher.launch(arrayOf("*/*"))
                 } catch (_: Throwable) {
                 }
-            }
+            },
+            onSetKnownPeopleEnabled = { enabled ->
+                viewModel.setKnownPeopleEnabled(enabled, announce = true)
+            },
+            onSetKnownPeopleThumbnails = viewModel::setKnownPeopleSaveThumbnails,
+            onOpenCaregiverMode = viewModel::openCaregiverMode
+        )
+
+        Screen.CAREGIVER -> CaregiverScreen(
+            language = state.spokenLanguage,
+            pinConfigured = state.caregiverPinConfigured,
+            unlocked = state.caregiverUnlocked,
+            lockoutRemainingSeconds = state.caregiverLockoutSeconds,
+            pinErrorText = state.caregiverPinError,
+            people = state.registeredPeople,
+            showThumbnails = state.knownPeopleSaveThumbnails,
+            hasPendingRegistration = state.hasPendingFaceRegistration,
+            onCreatePin = viewModel::createCaregiverPin,
+            onUnlockPin = viewModel::unlockCaregiverMode,
+            onSubmitPendingTypedName = viewModel::submitCaregiverTypedRegistrationName,
+            onRenamePerson = viewModel::renamePersonInCaregiverMode,
+            onDeletePerson = viewModel::deletePersonInCaregiverMode,
+            onDeleteEveryone = viewModel::deleteEveryoneInCaregiverMode,
+            onBack = viewModel::closeCaregiverMode
         )
 
         Screen.DEBUG_EVAL -> DebugEvaluationScreen(
@@ -224,7 +253,10 @@ fun DrishtiApp(
             isRunning = state.debugEvalRunning,
             progressText = state.debugEvalProgress,
             report = state.debugEvalReport,
+            faceEvalFolderPath = state.debugFaceEvalFolderPath,
+            faceEvalReport = state.debugFaceEvalReport,
             onRunEvaluation = { viewModel.runDebugEvaluation() },
+            onRunFaceEvaluation = { viewModel.runDebugFaceEvaluation() },
             onBack = viewModel::closeDebugEvaluation
         )
     }
@@ -263,4 +295,3 @@ private fun openSpeechSettings(context: android.content.Context) {
         }
     }
 }
-

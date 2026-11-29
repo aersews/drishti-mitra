@@ -41,6 +41,36 @@
   - `https://dl.google.com/dl/android/maven2/com/google/mlkit/text-recognition-bundled-common/17.0.0/text-recognition-bundled-common-17.0.0.aar` (SHA-256: `fb1d4e26d69125659b6f5a94f03cce145544b0116807d04333335a9775636e05`)
 - **License:** ML Kit Terms of Service (`https://developers.google.com/ml-kit/terms`, commercial distribution permitted, compatible with Apache-2.0 application code).
 
+### 4. Phase 4 Known People — Face Detector (Bundled in APK)
+
+- **Name:** MediaPipe BlazeFace Short-Range (`blaze_face_short_range.tflite`, float16).
+- **Architecture:** Single-shot BlazeFace detector outputting normalized face bounding boxes and 6 facial keypoints (left eye, right eye, nose tip, mouth center, left/right tragion).
+- **Input:** Latest camera analysis frame snapshot (`Bitmap` copied from `FrameSource.snapshotLatestBitmap()`), invoked **only when the primary object detector reports a `PERSON`** and throttled to `>= 650 ms` (~1.5 FPS).
+- **Output:** Face bounding boxes, confidence scores, and eye/nose/mouth keypoints passed to `FaceAligner` (`112x112` affine eye-aligned crop).
+- **Size:** 229,746 bytes.
+- **Runtime:** MediaPipe Tasks Vision 0.10.35 (`com.google.mediapipe.tasks.vision.facedetector.FaceDetector`), CPU.
+- **Source:** MediaPipe model distribution:
+  `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite`
+- **Checksum (SHA-256):** `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
+- **License & Training Data:** Apache License 2.0 (Google internal consented datasets; passes Step 0 License Gate for commercial closed- or open-source distribution).
+
+### 5. Phase 4 Known People — Face Embedding Model (Step 0 License Gate Status: Pending Selection)
+
+- **Interface:** `org.drishtimitra.app.vision.FaceEmbedder` (`UnconfiguredCommercialFaceEmbedder` in production; `FakeFaceEmbedder` in unit tests and debug FAR/FRR harness).
+- **Why no pretrained face-embedding weights are bundled yet (Step 0 License Gate):**
+  Almost all publicly downloadable open-weight face recognition embedding models (`MobileFaceNet`, `GhostFaceNets`, `InsightFace / ArcFace`, `EdgeFace`, `SFace`, `FaceNet`) are trained on datasets whose licenses restrict use to **non-commercial academic research only** (`MS-Celeb-1M` / `MS1MV2` / `MS1MV3`, `Glint360K`, `WebFace260M`, `CASIA-WebFace`, `VGGFace2`, `MegaFace`) or carry explicit non-commercial weight clauses. Per Step 0 rules, Drishti Mitra does **not** ship unlicensed or non-commercial weights and does **not** ship placeholder embeddings in production.
+
+#### Ranked Candidate Face-Embedding Models for Maintainer / Legal Decision
+
+| Rank | Candidate Model | Code License | Training Dataset & Terms | Model Size | Source URL | Commercial Closed-Source Confidence |
+|---|---|---|---|---|---|---|
+| **1** | **MobileFaceNet / GhostFaceNet v2 architecture trained from scratch on DigiFace-1M + SFace-synthetic** | Apache-2.0 / MIT (architecture code) | **DigiFace-1M** (Microsoft synthetic faces, **CC-BY-4.0** — commercial use permitted with attribution) | ~4.0–5.2 MB (FP16) / ~1.3 MB (INT8) | Dataset: `https://github.com/microsoft/DigiFace1M` / Arch: `https://github.com/HamadYA/GhostFaceNets` | **HIGH (90%)** once weights are trained on DigiFace-1M only (no MS1MV2/Glint360K pretraining). |
+| **2** | **Commercially Licensed On-Device Face SDK (e.g., Luxand FaceSDK, Paravision, or SenseTime / Trueface commercial OEM weights)** | Commercial OEM License | Vendor-warranted consented commercial datasets | ~3–15 MB | Vendor OEM portal | **HIGH (95%)** with paid commercial license agreement; zero dataset contamination risk. |
+| **3** | **GhostFaceNet-V2 (pretrained public weights)** | Apache-2.0 (repo code) | **MS1MV2 / MS1MV3** (derived from withdrawn MS-Celeb-1M; academic/non-commercial research terms) | ~5.0 MB (`.tflite` FP16) | `https://github.com/HamadYA/GhostFaceNets` | **LOW (20%)** — code is Apache-2.0, but pretrained weights inherit MS1MV2 non-commercial dataset restriction. |
+| **4** | **OpenCV Zoo SFace (`face_recognition_sface_2021dec.onnx` / `.tflite`)** | Apache-2.0 (OpenCV Zoo repo wrapper) | **MS1MV2 (MS-Celeb-1M)**; OpenCV Zoo README and issue tracker note dataset non-commercial restriction | ~36.9 MB (FP32) / ~9.3 MB (INT8) | `https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface` | **LOW (15%)** — wrapper is Apache-2.0, but training dataset (`MS1MV2`) is non-commercial. |
+| **5** | **EdgeFace (`edgeface_xs_gamma_06`)** | MIT (code) | **WebFace4M / WebFace12M (WebFace260M)** — strictly non-commercial academic research license | ~3.6 MB (FP16) | `https://github.com/otroshi/edgeface` | **VERY LOW (10%)** — WebFace260M license explicitly forbids commercial use. |
+| **6** | **InsightFace ArcFace / MobileFaceNet (`w600k_mbf.onnx`)** | MIT (code), **Non-Commercial** (pretrained weights) | **WebFace600K / Glint360K / MS1MV3** — InsightFace explicitly states pretrained models are non-commercial only | ~13 MB (FP32) / ~3.5 MB (INT8) | `https://github.com/deepinsight/insightface` | **NONE (0% without paid InsightFace commercial license)**. |
+
 ## Intended use
 
 Assistive indoor awareness for blind and low-vision users on a single Android
@@ -94,6 +124,13 @@ normalized `[0,1]` coordinates matched at IoU >= 0.50) or per-class subfolders,
 and reports measured per-class precision, recall, and average latency on the
 device.
 
+For Phase 4 Known People, the debug-only evaluation screen also includes
+`FaceEvaluator`, which evaluates False Accept Rate (FAR) and False Reject Rate
+(FRR) over a local folder of consented test photos placed under
+`Android/data/org.drishtimitra.app/files/face_eval_dataset/` (`enrolled/<person>/`
+and `probes/<person_or_unknown>/`) at the configured cosine similarity threshold
+(`0.72`) and second-best margin (`0.08`).
+
 Before field use, evaluate on a held-out set of real rooms with:
 
 - at least 300 images across home, classroom, corridor, and shop environments;
@@ -104,8 +141,8 @@ Before field use, evaluate on a held-out set of real rooms with:
 
 The app's own unit tests cover the spatial policy, distance estimators,
 frame source & stationary throttling, evaluation harness, temporal filter,
-language copy, model SHA-256 verification, and screen flow, but not field model
-accuracy.
+language copy, model SHA-256 verification, Known People matching/registration/
+encryption/PIN lockout, and screen flow, but not field model accuracy.
 
 ## Failure modes
 
@@ -117,14 +154,19 @@ accuracy.
 - A patterned floor or poster can produce a false positive.
 - Distance bands shift by one band under occlusion or unusual camera tilt.
 - Speech recognition depends on the phone's offline language pack.
+- Face recognition (once a commercially licensed `FaceEmbedder` model is installed)
+  can be affected by harsh backlighting, extreme pose angles, eyeglasses/masks,
+  or look-alike relatives; therefore announcements always say `"शायद <name>"` /
+  `"Looks like <name>"` and require 3 consecutive frame agreements plus a margin
+  over the second-best match.
 
 ## Privacy
 
-Inference is local. The app declares no `INTERNET` permission. No image or audio
-is stored. The phone's speech services are separate system services; see
-[PRIVACY.md](PRIVACY.md).
+Inference is local. The app declares no `INTERNET` permission. No full camera
+image or audio is stored. See [PRIVACY.md](PRIVACY.md) and
+[FACE_DATA_POLICY.md](FACE_DATA_POLICY.md).
 
 ## License and attribution
 
-The model is distributed under Apache 2.0. See [NOTICE](NOTICE) and
-[LICENSE](LICENSE).
+The bundled models are distributed under Apache 2.0 and the ML Kit Terms of
+Service. See [NOTICE](NOTICE) and [LICENSE](LICENSE).

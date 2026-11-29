@@ -1,5 +1,7 @@
 package org.drishtimitra.app.ui
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +28,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,14 +47,19 @@ import org.drishtimitra.app.ui.theme.Success
 import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.ui.theme.TextSecondary
 import org.drishtimitra.app.vision.EvaluationReport
+import org.drishtimitra.app.vision.FaceEvaluationReport
 import java.util.Locale
 
 /**
- * Debug-only evaluation screen that runs the active [org.drishtimitra.app.vision.Detector]
- * over a local folder of labelled images and displays measured per-class
- * precision/recall and average inference latency on the current device.
+ * Debug-only evaluation screen that runs:
+ * 1) the active [org.drishtimitra.app.vision.Detector] over a local folder of labelled
+ *    object-detection images (per-class precision/recall and average inference latency), and
+ * 2) the [org.drishtimitra.app.vision.FaceEvaluator] over a local folder of consented test
+ *    photos (`enrolled/<person>` and `probes/<person_or_unknown>`) to measure False Accept
+ *    Rate (FAR) and False Reject Rate (FRR).
  *
- * No synthetic or placeholder numbers are ever displayed.
+ * Protected with [WindowManager.LayoutParams.FLAG_SECURE] because face evaluation involves
+ * test face datasets. No synthetic or placeholder numbers are ever displayed.
  */
 @Composable
 fun DebugEvaluationScreen(
@@ -59,10 +68,22 @@ fun DebugEvaluationScreen(
     isRunning: Boolean,
     progressText: String,
     report: EvaluationReport?,
+    faceEvalFolderPath: String = "",
+    faceEvalReport: FaceEvaluationReport? = null,
     onRunEvaluation: () -> Unit,
+    onRunFaceEvaluation: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+
+    DisposableEffect(context) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     AppBackground {
         Column(
@@ -234,6 +255,84 @@ fun DebugEvaluationScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Phase 4: Debug-only Face Evaluation section (FAR and FRR from local folder)
+                SectionCard(borderColor = Info) {
+                    Text(
+                        text = PhraseBook.debugFaceEvalTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Info
+                    )
+                    if (faceEvalFolderPath.isNotBlank()) {
+                        Text(
+                            text = faceEvalFolderPath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.testTag("debug_face_eval_folder_path")
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRunFaceEvaluation,
+                        enabled = !isRunning,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("debug_face_eval_run_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(2.dp, Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                    ) {
+                        Text(
+                            text = PhraseBook.debugFaceEvalRun.forLanguage(language),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (faceEvalReport != null) {
+                        if (faceEvalReport.totalProbesEvaluated == 0) {
+                            Text(
+                                text = PhraseBook.debugFaceEvalNoImages.forLanguage(language),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Amber,
+                                modifier = Modifier.testTag("debug_face_eval_empty_message")
+                            )
+                        } else {
+                            Text(
+                                text = faceEvalReport.embedderDescription,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Success
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Enrolled: %d people (%d images) · Probes: %d genuine, %d impostor",
+                                    faceEvalReport.enrolledPeopleCount,
+                                    faceEvalReport.enrolledImagesCount,
+                                    faceEvalReport.genuineProbesCount,
+                                    faceEvalReport.impostorProbesCount
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "FAR: %s (%d/%d) · FRR: %s (%d/%d)",
+                                    formatRatio(faceEvalReport.falseAcceptRate),
+                                    faceEvalReport.falseAccepts,
+                                    faceEvalReport.impostorProbesCount,
+                                    formatRatio(faceEvalReport.falseRejectRate),
+                                    faceEvalReport.falseRejects,
+                                    faceEvalReport.genuineProbesCount
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Amber,
+                                modifier = Modifier.testTag("debug_face_eval_far_frr_summary")
+                            )
                         }
                     }
                 }

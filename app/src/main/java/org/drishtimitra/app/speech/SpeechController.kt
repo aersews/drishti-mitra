@@ -17,6 +17,7 @@ import android.util.Log
 import org.drishtimitra.app.domain.AppLanguage
 import org.drishtimitra.app.domain.SpeechSpeed
 import org.drishtimitra.app.domain.SpokenText
+import java.util.ArrayDeque
 import java.util.Locale
 
 /**
@@ -27,7 +28,12 @@ import java.util.Locale
  *   over media and does not fight with TalkBack;
  * - chooses English if the phone has no Hindi voice instead of silently
  *   failing;
- * - queues a phrase until TTS is initialized;
+ * - queues phrases until TTS is initialized;
+ * - uses an explicit sequential utterance queue (`utteranceQueue`) so multi-language
+ *   utterances (e.g. mixed Hindi Devanagari and English Latin OCR lines or names)
+ *   only call `engine.setLanguage(...)` after the previous utterance has completed
+ *   in `UtteranceProgressListener.onDone`, never mutating the TTS locale of an
+ *   in-flight utterance;
  * - does not claim a phrase was spoken if the engine rejected it;
  * - does not auto-describe on a microphone error. The big button is always
  *   available, and unexpected speech is confusing.
@@ -53,6 +59,7 @@ class SpeechController(
     }
 
     private data class Pending(val text: SpokenText, val language: AppLanguage, val flush: Boolean)
+    private data class QueuedUtterance(val text: String, val language: AppLanguage)
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -66,6 +73,8 @@ class SpeechController(
             change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
         ) {
             focusHeld = false
+            utteranceQueue.clear()
+            activeUtteranceId = null
             try {
                 tts?.stop()
             } catch (_: Throwable) {
@@ -84,7 +93,9 @@ class SpeechController(
     private var desiredLanguage = AppLanguage.HINDI
     private var effectiveLanguage = AppLanguage.ENGLISH
     private var speed = SpeechSpeed.NORMAL
-    private var pending: Pending? = null
+    private val pendingBeforeInit = ArrayDeque<Pending>()
+    private val utteranceQueue = ArrayDeque<QueuedUtterance>()
+    private var activeUtteranceId: String? = null
     private var speaking = false
     private var focusHeld = false
     private var utteranceSeq = 0
@@ -119,14 +130,16 @@ class SpeechController(
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = setSpeaking(true)
 
-                override fun onDone(utteranceId: String?) = finishUtterance()
+                override fun onDone(utteranceId: String?) = onUtteranceFinished(utteranceId, interrupted = false)
 
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) = finishUtterance()
+                override fun onError(utteranceId: String?) = onUtteranceFinished(utteranceId, interrupted = false)
 
-                override fun onError(utteranceId: String?, errorCode: Int) = finishUtterance()
+                override fun onError(utteranceId: String?, errorCode: Int) =
+                    onUtteranceFinished(utteranceId, interrupted = false)
 
-                override fun onStop(utteranceId: String?, interrupted: Boolean) = finishUtterance()
+                override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                    onUtteranceFinished(utteranceId, interrupted = interrupted)
             })
         } catch (t: Throwable) {
             Log.w(TAG, "Could not configure TTS", t)
@@ -144,16 +157,20 @@ class SpeechController(
         effectiveLanguage = applyLanguage(desiredLanguage)
         listener.onTtsReady(true, hindiAvailable, effectiveLanguage)
 
-        pending?.let {
-            pending = null
-            speak(it.text, it.language, it.flush)
+        while (pendingBeforeInit.isNotEmpty()) {
+            val item = pendingBeforeInit.removeFirst()
+            speak(item.text, item.language, item.flush)
         }
     }
 
     fun setDesiredLanguage(language: AppLanguage) {
         desiredLanguage = language
         if (!ttsReady) return
-        effectiveLanguage = applyLanguage(language)
+        if (!speaking && utteranceQueue.isEmpty()) {
+            effectiveLanguage = applyLanguage(language)
+        } else {
+            effectiveLanguage = resolveLanguage(language)
+        }
         listener.onTtsReady(true, hindiAvailable, effectiveLanguage)
     }
 
@@ -165,7 +182,8 @@ class SpeechController(
     fun speak(text: SpokenText, language: AppLanguage, flush: Boolean = true) {
         desiredLanguage = language
         if (!ttsReady) {
-            pending = Pending(text, language, flush)
+            if (flush) pendingBeforeInit.clear()
+            pendingBeforeInit.addLast(Pending(text, language, flush))
             return
         }
         val targetLang = resolveLanguage(language)
@@ -173,17 +191,20 @@ class SpeechController(
     }
 
     /**
-     * Queues or flushes a single sentence (from the on-device scene explainer or
-     * text reader) in its detected [language] ([AppLanguage.HINDI] for Devanagari,
-     * [AppLanguage.ENGLISH] for Latin).
-     * The first sentence uses [flush] = true (`QUEUE_FLUSH`) and subsequent sentences
-     * use [flush] = false (`QUEUE_ADD`).
+     * Sequentially queues or flushes a single sentence (from the on-device scene explainer,
+     * text reader, or known-person registration flow) in its target [language]
+     * ([AppLanguage.HINDI] for Devanagari, [AppLanguage.ENGLISH] for Latin).
+     *
+     * Unlike calling `engine.setLanguage(...)` immediately before `QUEUE_ADD`, this
+     * controller maintains an explicit sequential queue and applies [language] only when
+     * the previous utterance finishes in [onUtteranceFinished].
      */
     fun speakSentence(sentence: String, language: AppLanguage, flush: Boolean) {
         val trimmed = sentence.trim()
         if (trimmed.isEmpty()) return
         if (!ttsReady) {
-            pending = Pending(SpokenText(trimmed, trimmed), language, flush)
+            if (flush) pendingBeforeInit.clear()
+            pendingBeforeInit.addLast(Pending(SpokenText(trimmed, trimmed), language, flush))
             return
         }
         val targetLang = resolveLanguage(language)
@@ -198,11 +219,13 @@ class SpeechController(
         }
 
     /**
-     * Immediately stops active TTS playback (used when cancelling scene explanation with a tap).
+     * Immediately stops active TTS playback and clears any queued sequential utterances.
      */
     fun stopSpeaking() {
-        pending = null
+        pendingBeforeInit.clear()
         mainHandler.post {
+            utteranceQueue.clear()
+            activeUtteranceId = null
             try {
                 tts?.stop()
             } catch (_: Throwable) {
@@ -236,22 +259,64 @@ class SpeechController(
         mainHandler.post {
             val engine = tts
             if (!ttsReady || engine == null) return@post
-            requestFocus()
-            engine.setSpeechRate(speed.rate)
-            val result = engine.setLanguage(if (language == AppLanguage.HINDI) HINDI else ENGLISH)
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                effectiveLanguage = AppLanguage.ENGLISH
-                engine.setLanguage(ENGLISH)
-                listener.onTtsReady(true, hindiAvailable, effectiveLanguage)
+            if (flush) {
+                utteranceQueue.clear()
+                activeUtteranceId = null
+                dispatchSingleUtterance(engine, text, language)
+            } else {
+                if (activeUtteranceId == null && !speaking && utteranceQueue.isEmpty()) {
+                    dispatchSingleUtterance(engine, text, language)
+                } else {
+                    utteranceQueue.addLast(QueuedUtterance(text, language))
+                }
             }
-            val utteranceId = "drishti-${++utteranceSeq}"
-            val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val speakResult = engine.speak(text, mode, null, utteranceId)
-            if (speakResult == TextToSpeech.ERROR) {
+        }
+    }
+
+    private fun dispatchSingleUtterance(engine: TextToSpeech, text: String, language: AppLanguage) {
+        requestFocus()
+        engine.setSpeechRate(speed.rate)
+        val result = engine.setLanguage(if (language == AppLanguage.HINDI) HINDI else ENGLISH)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            effectiveLanguage = AppLanguage.ENGLISH
+            engine.setLanguage(ENGLISH)
+            listener.onTtsReady(true, hindiAvailable, effectiveLanguage)
+        }
+        val utteranceId = "drishti-${++utteranceSeq}"
+        activeUtteranceId = utteranceId
+        val speakResult = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (speakResult == TextToSpeech.ERROR) {
+            activeUtteranceId = null
+            if (utteranceQueue.isNotEmpty()) {
+                val next = utteranceQueue.removeFirst()
+                dispatchSingleUtterance(engine, next.text, next.language)
+            } else {
                 abandonFocus()
                 setSpeaking(false)
+            }
+        } else {
+            setSpeaking(true)
+        }
+    }
+
+    private fun onUtteranceFinished(utteranceId: String?, interrupted: Boolean) {
+        mainHandler.post {
+            if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) {
+                // Ignore completion callbacks from an earlier flushed utterance.
+                return@post
+            }
+            activeUtteranceId = null
+            if (interrupted) {
+                utteranceQueue.clear()
+                setSpeaking(false)
+                return@post
+            }
+            val engine = tts
+            if (ttsReady && engine != null && utteranceQueue.isNotEmpty()) {
+                val next = utteranceQueue.removeFirst()
+                dispatchSingleUtterance(engine, next.text, next.language)
             } else {
-                setSpeaking(true)
+                setSpeaking(false)
             }
         }
     }
@@ -365,10 +430,6 @@ class SpeechController(
         }
     }
 
-    private fun finishUtterance() {
-        setSpeaking(false)
-    }
-
     private fun setListening(value: Boolean) {
         if (listening != value) {
             listening = value
@@ -397,6 +458,9 @@ class SpeechController(
 
     fun shutdown() {
         stopListeningInternal()
+        pendingBeforeInit.clear()
+        utteranceQueue.clear()
+        activeUtteranceId = null
         try {
             tts?.stop()
             tts?.shutdown()

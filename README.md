@@ -59,14 +59,50 @@ app can honestly measure.
   bundles both `Deva_ctc` and `Latn_ctc` OCR models inside the APK. `TextReadingPolicy`
   sorts recognized lines in natural top-to-bottom, left-to-right reading order,
   skips low-confidence or single-symbol background noise, detects whether each
-  line is Devanagari or Latin so TTS speaks each line in the right language, and
-  checks Laplacian sharpness variance and frame-edge margins—asking the user to
-  steady or move the phone if the text is blurry or cut off at an edge.
-- **Debug-only evaluation harness:** `DetectorEvaluator` and the debug-only
-  `DebugEvaluationScreen` run the active `Detector` over a local folder of
-  labelled images (`annotations.csv` or per-class subfolders) and report real
-  measured per-class precision, recall, and average inference latency on the
-  current device—with zero synthetic numbers.
+  line is Devanagari or Latin so TTS speaks each line in the right language
+  via a sequential utterance queue in `SpeechController`, and checks Laplacian
+  sharpness variance and frame-edge margins—asking the user to steady or move
+  the phone if the text is blurry or cut off at an edge.
+- **Voice-first, privacy-first Known People architecture (Phase 4):**
+  - **OFF by default:** Enabled only after a spoken and on-screen consent step in
+    Onboarding or Settings (`hi-IN` and `en-IN`). Can be turned off anytime by
+    voice (`"चेहरा पहचान बंद करो"` / `"turn off face recognition"`).
+  - **Battery-aware face pipeline:** Runs only when the primary object detector
+    reports a `PERSON`, at a reduced rate (`>= 650 ms`), skipping small (`< 12%`)
+    or blurry faces. Uses MediaPipe BlazeFace short-range (`blaze_face_short_range.tflite`,
+    Apache-2.0) for face detection and 6-keypoint eye alignment (`112x112`).
+  - **Step 0 License Gate for face embeddings:** Because popular pretrained
+    open-weight face-embedding models (`InsightFace`, `MobileFaceNet`,
+    `GhostFaceNets`, `SFace`, `EdgeFace`) rely on non-commercial training
+    datasets (`MS-Celeb-1M` / `MS1MV2` / `Glint360K` / `WebFace260M`), no
+    unlicensed face-embedding weights are bundled. Everything is implemented
+    behind the `FaceEmbedder` interface (`UnconfiguredCommercialFaceEmbedder` in
+    production, `FakeFaceEmbedder` for tests and debug FAR/FRR evaluation). See
+    [MODEL_CARD.md](MODEL_CARD.md) for the ranked candidate table.
+  - **Conservative matching & tentative announcements:** `FaceMatchingPolicy`
+    and `KnownPersonTracker` require cosine similarity `>= 0.72`, a `>= 0.08`
+    margin over the second-best person, `3` consecutive frame agreements, and a
+    `60 s` per-person cooldown, announcing at most 3 people as `"शायद <name>"` /
+    `"Looks like <name>"` with direction and distance band.
+  - **One-time registration & voice deletion:** `FaceRegistrationStateMachine`
+    offers registration at most once per tracked close, stable, clear unknown
+    face, captures multi-frame embeddings on `"हाँ"` / `"yes"`, reads back the
+    spoken name for confirmation, supports `"नहीं"` / `"no"` and `"आज फिर मत पूछो"`
+    / `"don't ask again today"`, and immediately zeros temporary embeddings on
+    decline, cancellation, interruption, or timeout. Supports voice deletion
+    (`"<name> को भूल जाओ"` / `"forget <name>"` and `"सबको हटाओ"` / `"delete everyone"`).
+  - **Encrypted local store & PIN-protected Caregiver Mode:** `EncryptedFaceStore`
+    encrypts embeddings, names, and optional `64x64` thumbnails at rest using a
+    256-bit AES-GCM key in the Android Keystore (`noBackupFilesDir`, excluded in
+    `backup_rules.xml` and `data_extraction_rules.xml`). `CaregiverScreen`
+    (`FLAG_SECURE`) uses `CaregiverPinManager` (`PBKDF2WithHmacSHA256`, 120,000
+    iterations, 5-attempt lockout) for viewing, renaming, deleting, and typing
+    names as a fallback. See [FACE_DATA_POLICY.md](FACE_DATA_POLICY.md).
+- **Debug-only evaluation harness:** `DetectorEvaluator`, `FaceEvaluator`, and
+  the debug-only `DebugEvaluationScreen` (`FLAG_SECURE`) measure per-class
+  object detection precision/recall/latency and face recognition False Accept
+  Rate (FAR) / False Reject Rate (FRR) on local folders of test images—with zero
+  synthetic numbers.
 - **Short temporal filter:** an object must be seen twice or arrive with high
   confidence before it can trigger an automatic warning.
 - **Anti-chatter policy:** a static object is announced once. It is announced
@@ -83,11 +119,13 @@ app can honestly measure.
   phone has no Hindi TTS voice, the app automatically switches to English and
   says so in Settings.
 - **Voice command:** tap **Voice** and say “आस-पास क्या है” / “what is around
-  me” for nearby objects, or “पढ़ो” / “read text” to read visible text. A failed
-  recognition does **not** silently trigger a description; the big buttons are
-  always available.
-- **Privacy:** the app has no `INTERNET` permission, saves no photos or audio,
-  and only records preferences (language, speed, toggles) locally.
+  me” for nearby objects, “पढ़ो” / “read text” to read visible text,
+  “`<name>` को भूल जाओ” / “forget `<name>`”, “सबको हटाओ” / “delete everyone”, or
+  “चेहरा पहचान बंद करो” / “turn off face recognition”. A failed recognition does
+  **not** silently trigger a description; the big buttons are always available.
+- **Privacy:** the app has no `INTERNET` permission, saves no full camera frames
+  or audio, and stores preferences and opt-in encrypted face embeddings locally
+  on the device only.
 
 ## What it detects
 
@@ -187,15 +225,20 @@ app/src/main/java/org/drishtimitra/app/
   MainActivity.kt              permissions, screen routing, keep-screen-on
   ui/
     DrishtiViewModel.kt        detector lifecycle, speech, state, haptics
-    OnboardingScreen.kt        privacy + safety + how-to
-    MainScreen.kt              camera preview + one primary action
-    SettingsScreen.kt          language, speed, alerts, safety, about
+    OnboardingScreen.kt        privacy + safety + how-to + Known People consent
+    MainScreen.kt              camera preview + primary/secondary actions
+    SettingsScreen.kt          language, speed, alerts, Known People, scene model, safety, about
+    CaregiverScreen.kt         PIN-protected Caregiver Mode with FLAG_SECURE
     PermissionScreen.kt        camera permission recovery
-    DebugEvaluationScreen.kt   debug-only on-device dataset evaluation screen
+    DebugEvaluationScreen.kt   debug-only object & face (FAR/FRR) evaluation screen
     CameraPreview.kt           CameraX preview + ImageAnalysis binding
     Common.kt                  shared accessible components
   domain/
     DrishtiModels.kt           vocabulary, spatial bands, spoken-text model
+    KnownPeopleModels.kt       pure Kotlin models for face detection, matching & tracking
+    FaceMatchingPolicy.kt      cosine threshold, margin, 3-frame agreement & 60s cooldowns
+    FaceRegistrationStateMachine.kt  one-time registration offer, capture, confirm & zeroing
+    CaregiverPinManager.kt     PBKDF2-HMAC-SHA256 salted PIN hashing & 5-attempt lockout
     DistanceEstimator.kt       DistanceEstimator + bounding-box & ARCore Depth seam
     DetectionPolicy.kt         box -> direction/distance/path decision
     AlertTracker.kt            temporal confirmation + anti-chatter
@@ -207,9 +250,13 @@ app/src/main/java/org/drishtimitra/app/
     DetectorEvaluator.kt       labelled-folder precision/recall & latency harness
     SceneModelStore.kt         consented one-time .litertlm model store, resumable .part copy & SHA-256 verification
     SceneExplainer.kt          LiteRT-LM Gemma 4 E2B runner, grounded prompt, sentence streamer & safety sanitizer
+    TextReader.kt              ML Kit bundled Devanagari + Latin OCR reader & TextReadingPolicy
+    FacePipeline.kt            MediaPipe BlazeFace detector, FaceAligner, FaceEmbedder & throttled runner
+    EncryptedFaceStore.kt      Android Keystore AES-256-GCM encrypted face store in noBackupFilesDir
+    FaceEvaluator.kt           debug-only FAR/FRR face evaluation harness
     CameraAnalyzer.kt          FrameSource consumer + detector runner
   speech/
-    SpeechController.kt        TTS, earcon, sentence streaming, audio focus, offline-preferred STT
+    SpeechController.kt        TTS with sequential multi-language queue, earcon, audio focus, offline-preferred STT
 ```
 
 ## Build
@@ -235,8 +282,11 @@ Unit and Robolectric UI tests:
 The tests cover direction/distance/path policy, label mapping, the anti-chatter
 tracker, forbidden safety wording, `FrameSource.snapshotLatestBitmap()`,
 grounded VLM prompt construction, sentence-by-sentence streaming, safety
-sanitization, low-memory fallback, and the main UI screens. The detector and VLM
-should also be checked on a real phone in real rooms before field use.
+sanitization, low-memory fallback, OCR reading order and cutoff/blur guidance,
+Known People cosine matching thresholds/margins, multi-frame agreement,
+per-person cooldowns, the registration state machine, voice deletion, AES-GCM
+encrypted store round-trips, PBKDF2 PIN lockout, FAR/FRR evaluation, and the
+main UI screens.
 
 ## Model provenance
 
@@ -248,31 +298,32 @@ should also be checked on a real phone in real rooms before field use.
    - **SHA-256:** `b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896`
    - **Runtime:** `com.google.mediapipe:tasks-vision:0.10.35`.
 
-2. **Optional On-Device Scene Explanation VLM (User-Consented Install / Sideload):**
+2. **Bundled Face Detector (Phase 4 Known People):**
+   - **Model:** MediaPipe BlazeFace Short-Range (`blaze_face_short_range.tflite`, float16, 229,746 bytes).
+   - **Source:** `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite`
+   - **License:** Apache 2.0.
+   - **SHA-256:** `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`
+   - **Runtime:** `com.google.mediapipe:tasks-vision:0.10.35` (`FaceDetector`).
+
+3. **Bundled Devanagari & Latin Text Recognizer (Phase 3 Read Text):**
+   - **Model & Runtime:** `com.google.mlkit:text-recognition-devanagari:16.0.1` + `com.google.mlkit:text-recognition-bundled-common:17.0.0`.
+   - **License:** ML Kit Terms of Service.
+
+4. **Optional On-Device Scene Explanation VLM (User-Consented Install / Sideload):**
    - **Model:** Gemma 4 E2B Instruction-Tuned LiteRT-LM (`gemma-4-E2B-it.litertlm`, 2,588,147,712 bytes).
    - **Source:** `https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm`
    - **License:** Apache 2.0.
    - **SHA-256:** `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`
    - **Runtime:** `com.google.ai.edge.litertlm:litertlm-android:0.10.2`.
-   - **Sideloading via ADB (no browser required):**
-     ```bash
-     adb push gemma-4-E2B-it.litertlm /sdcard/Download/gemma-4-E2B-it.litertlm
-     # Then select the file in Drishti Mitra -> Settings -> Scene explanation model,
-     # or on debug builds push directly into files/models/gemma-4-E2B-it.litertlm
-     ```
    - **Evaluation status and failure modes:** see [MODEL_CARD.md](MODEL_CARD.md).
 
 ## Privacy details
 
 The app itself declares no `INTERNET` permission. Camera frames are converted to
-bitmaps in memory, passed to the local model, and released. No image or audio is
-written to disk. See [PRIVACY.md](PRIVACY.md) for the full notice.
-
-Android's `SpeechRecognizer` and `TextToSpeech` are **system services**. If the
-phone has an offline Hindi/English voice pack installed, they work offline.
-Otherwise the system service may use the network; the app cannot control that.
-The onboarding copy states this distinction instead of claiming that every
-system speech service is offline.
+bitmaps in memory, passed to the local model, and released. No full camera frame
+or audio is written to disk. Opt-in Known People embeddings are encrypted with
+Android Keystore AES-256-GCM in no-backup storage. See [PRIVACY.md](PRIVACY.md)
+and [FACE_DATA_POLICY.md](FACE_DATA_POLICY.md) for the full notices.
 
 ## License
 

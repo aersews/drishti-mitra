@@ -66,7 +66,10 @@ fun SettingsScreen(
     onOpenSpeechSettings: () -> Unit,
     onGrantSceneModelConsent: () -> Unit = {},
     onOpenSceneModelBrowserDownload: () -> Unit = {},
-    onSelectSceneModelFile: () -> Unit = {}
+    onSelectSceneModelFile: () -> Unit = {},
+    onSetKnownPeopleEnabled: (Boolean) -> Unit = {},
+    onSetKnownPeopleThumbnails: (Boolean) -> Unit = {},
+    onOpenCaregiverMode: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -188,6 +191,67 @@ fun SettingsScreen(
                     )
                 }
 
+                // Phase 4: Known People (voice-first, privacy-first face recognition) settings & Caregiver Mode
+                SectionCard(borderColor = if (state.knownPeopleEnabled) Success else Border) {
+                    Text(
+                        text = PhraseBook.knownPeopleSectionTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.knownPeopleEnabled) Success else Amber
+                    )
+                    Text(
+                        text = PhraseBook.knownPeopleConsentNotice.forLanguage(language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Button(
+                        onClick = { onSetKnownPeopleEnabled(!state.knownPeopleEnabled) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("settings_known_people_toggle_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.knownPeopleEnabled) SurfaceRaised else Amber,
+                            contentColor = if (state.knownPeopleEnabled) TextPrimary else OnAmber
+                        )
+                    ) {
+                        Text(
+                            text = if (state.knownPeopleEnabled) {
+                                PhraseBook.knownPeopleDisableButton.forLanguage(language)
+                            } else {
+                                PhraseBook.knownPeopleEnableButton.forLanguage(language)
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    ToggleRow(
+                        title = PhraseBook.knownPeopleThumbnailsToggleLabel.forLanguage(language),
+                        checked = state.knownPeopleSaveThumbnails,
+                        onCheckedChange = onSetKnownPeopleThumbnails,
+                        testTag = "settings_known_people_thumbnails"
+                    )
+                    if (!state.faceEmbedderAvailable) {
+                        Text(
+                            text = PhraseBook.knownPeopleEmbedderPendingNotice.forLanguage(language),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Amber,
+                            modifier = Modifier.testTag("settings_face_embedder_pending_notice")
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCaregiverMode,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("settings_open_caregiver_mode_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(2.dp, Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                    ) {
+                        Text(PhraseBook.caregiverModeButton.forLanguage(language))
+                    }
+                }
+
                 SectionCard(borderColor = if (state.sceneModelInstalled) Success else Amber) {
                     Text(
                         text = PhraseBook.sceneModelSectionTitle.forLanguage(language),
@@ -291,7 +355,7 @@ fun SettingsScreen(
                         color = Info
                     )
                     Text(
-                        text = "EfficientDet-Lite2 · Gemma 4 E2B · ML Kit OCR (Deva+Latn)",
+                        text = "EfficientDet-Lite2 · Gemma 4 E2B · ML Kit OCR · BlazeFace",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )

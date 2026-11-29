@@ -152,6 +152,13 @@ object PhraseBook {
         "No labelled images found in folder. No synthetic numbers are shown."
     )
 
+    val debugFaceEvalTitle = SpokenText("चेहरा मूल्यांकन (FAR / FRR)", "Face evaluation (FAR / FRR)")
+    val debugFaceEvalRun = SpokenText("चेहरा मूल्यांकन चलाएँ", "Run face evaluation")
+    val debugFaceEvalNoImages = SpokenText(
+        "चेहरा परीक्षण फ़ोल्डर (enrolled/ और probes/) में कोई तस्वीर नहीं मिली।",
+        "No face test photos found in enrolled/ and probes/ folders."
+    )
+
     fun debugEvalSummary(evaluatedImages: Int, avgLatencyMs: Long): SpokenText =
         if (evaluatedImages <= 0) {
             debugEvalNoImages
@@ -159,6 +166,16 @@ object PhraseBook {
             SpokenText(
                 hi = "मूल्यांकन पूरा हुआ। $evaluatedImages तस्वीरें जाँची गईं। औसत समय $avgLatencyMs मिलीसेकंड।",
                 en = "Evaluation complete. $evaluatedImages images evaluated. Average latency $avgLatencyMs milliseconds."
+            )
+        }
+
+    fun debugFaceEvalSummary(probes: Int): SpokenText =
+        if (probes <= 0) {
+            debugFaceEvalNoImages
+        } else {
+            SpokenText(
+                hi = "चेहरा मूल्यांकन पूरा हुआ। $probes परीक्षण तस्वीरें जाँची गईं।",
+                en = "Face evaluation complete. $probes probe images evaluated."
             )
         }
 
@@ -315,6 +332,181 @@ object PhraseBook {
         }
     }
 
+    // Phase 4: Known People (voice-first, privacy-first face recognition) strings (Hindi + English).
+    val knownPeopleSectionTitle = SpokenText(
+        hi = "परिचित लोग (चेहरा पहचान)",
+        en = "Known people (face recognition)"
+    )
+
+    val knownPeopleConsentNotice = SpokenText(
+        hi = "परिचित लोगों की पहचान डिफ़ॉल्ट रूप से बंद है। चालू करने पर अन्य लोगों के चेहरे के कोड केवल इसी फ़ोन पर एन्क्रिप्ट करके रखे जाते हैं। कुछ भी अपलोड नहीं होता, और आप कभी भी 'सबको हटाओ' बोलकर सभी डेटा मिटा सकते हैं। यह सुविधा पहचान की पक्की पुष्टि नहीं है।",
+        en = "Known people recognition is off by default. When enabled, face data of other people is stored encrypted on this phone only. Nothing is uploaded, and you can delete everyone at any time by voice. This is a convenience feature, not identity verification."
+    )
+
+    val knownPeopleReadConsentButton = SpokenText(
+        hi = "चेहरा पहचान सहमति सुनें",
+        en = "Hear face recognition consent"
+    )
+
+    val knownPeopleEnableButton = SpokenText(
+        hi = "मैं सहमत हूँ, परिचित लोग चालू करें",
+        en = "I agree, turn on Known People"
+    )
+
+    val knownPeopleDisableButton = SpokenText(
+        hi = "परिचित लोग बंद करें",
+        en = "Turn off Known People"
+    )
+
+    val knownPeopleEnabledConfirmation = SpokenText(
+        hi = "परिचित लोगों की पहचान चालू है। बंद करने के लिए 'चेहरा पहचान बंद करो' बोलें।",
+        en = "Known people recognition is now on. Say 'turn off face recognition' at any time to disable it."
+    )
+
+    val knownPeopleDisabledConfirmation = SpokenText(
+        hi = "परिचित लोगों की पहचान बंद कर दी गई है।",
+        en = "Known people recognition is now turned off."
+    )
+
+    val knownPeopleThumbnailsToggleLabel = SpokenText(
+        hi = "देखभालकर्ता मोड के लिए छोटी फ़ोटो (64x64) सेव करें",
+        en = "Save small thumbnails (64x64) for Caregiver Mode"
+    )
+
+    val knownPeopleEmbedderPendingNotice = SpokenText(
+        hi = "चेहरा डिटेक्टर (BlazeFace Apache-2.0) तैयार है; कमर्शियल चेहरा एम्बेडिंग मॉडल लाइसेंस चयन लंबित है।",
+        en = "Face detector (BlazeFace Apache-2.0) is ready; commercial face-embedding model license selection is pending."
+    )
+
+    val faceRegisterOffer = SpokenText(
+        hi = "सामने कोई नया व्यक्ति है। क्या आप उनका नाम जोड़ना चाहते हैं? हाँ, नहीं, या आज फिर मत पूछो बोलें।",
+        en = "Someone new is in front of you. Do you want to register them? Say yes, no, or don't ask again today."
+    )
+
+    val faceRegisterCapturing = SpokenText(
+        hi = "कृपया फ़ोन को एक क्षण स्थिर रखें।",
+        en = "Please hold the phone steady for a moment."
+    )
+
+    val faceRegisterAskName = SpokenText(
+        hi = "कृपया उनका नाम बोलें।",
+        en = "Please say their name."
+    )
+
+    val faceRegisterNameRetry = SpokenText(
+        hi = "नाम ठीक से सुनाई नहीं दिया। कृपया नाम फिर से बोलें या अक्षर बोलें।",
+        en = "I did not catch the name. Please say the name again or spell it out."
+    )
+
+    val faceRegisterRetryOrCaregiver = SpokenText(
+        hi = "नाम स्पष्ट नहीं हुआ। आप अक्षर बोल सकते हैं या देखभालकर्ता मोड में नाम टाइप कर सकते हैं।",
+        en = "Could not confirm the name by voice. You can spell it out or type the name in Caregiver Mode."
+    )
+
+    val faceRegisterDeclined = SpokenText(
+        hi = "ठीक है, नाम नहीं जोड़ा गया। अस्थायी डेटा मिटा दिया गया है।",
+        en = "Okay, not registered. Temporary face data was discarded."
+    )
+
+    val faceRegisterSuppressedToday = SpokenText(
+        hi = "ठीक है, आज किसी नए चेहरे के लिए फिर नहीं पूछूँगा।",
+        en = "Okay, I will not ask to register new people again today."
+    )
+
+    val faceRegisterTimeout = SpokenText(
+        hi = "समय समाप्त हुआ। नाम नहीं जोड़ा गया और अस्थायी डेटा मिटा दिया गया।",
+        en = "Registration timed out. Temporary face data was discarded."
+    )
+
+    fun faceRegisterConfirmName(name: String): SpokenText = SpokenText(
+        hi = "मैंने $name सुना। क्या यह सही है? हाँ या नहीं बोलें।",
+        en = "I heard $name. Is that correct? Say yes or no."
+    )
+
+    fun faceRegisteredSuccess(name: String): SpokenText = SpokenText(
+        hi = "$name का नाम इस फ़ोन पर सेव कर लिया गया है।",
+        en = "$name has been registered on this phone."
+    )
+
+    fun looksLikePerson(
+        name: String,
+        direction: Direction,
+        distance: DistanceBand
+    ): SpokenText = SpokenText(
+        hi = "शायद $name ${direction.labelHi} ${distance.labelHi} हैं।",
+        en = "Looks like $name ${direction.labelEn}, ${distance.labelEn}."
+    )
+
+    fun looksLikePeople(announcements: List<RecognizedPersonAnnouncement>): SpokenText {
+        val limited = announcements.take(FaceMatchingPolicy.MAX_ANNOUNCED_FACES)
+        if (limited.isEmpty()) return empty
+        val hi = limited.joinToString(" ") { looksLikePerson(it.name, it.direction, it.distance).hi }
+        val en = limited.joinToString(" ") { looksLikePerson(it.name, it.direction, it.distance).en }
+        return SpokenText(hi, en)
+    }
+
+    fun faceForgetConfirmPrompt(name: String): SpokenText = SpokenText(
+        hi = "क्या आप $name को हटाना चाहते हैं? हाँ या नहीं बोलें।",
+        en = "Do you want to forget $name? Say yes or no."
+    )
+
+    fun faceForgotConfirmation(name: String): SpokenText = SpokenText(
+        hi = "$name का डेटा इस फ़ोन से मिटा दिया गया है।",
+        en = "$name has been forgotten and deleted from this phone."
+    )
+
+    fun faceNotFoundToForget(name: String): SpokenText = SpokenText(
+        hi = "$name नाम का कोई व्यक्ति सेव नहीं मिला।",
+        en = "No registered person named $name was found."
+    )
+
+    val faceDeleteEveryoneConfirmPrompt = SpokenText(
+        hi = "क्या आप सभी परिचित लोगों का डेटा मिटाना चाहते हैं? हाँ या नहीं बोलें।",
+        en = "Do you want to delete all registered people from this phone? Say yes or no."
+    )
+
+    val faceDeletedEveryoneConfirmation = SpokenText(
+        hi = "सभी परिचित लोगों का डेटा इस फ़ोन से पूरी तरह मिटा दिया गया है।",
+        en = "All registered people and face data have been deleted from this phone."
+    )
+
+    val faceDeleteCancelledConfirmation = SpokenText(
+        hi = "ठीक है, किसी का डेटा नहीं मिटाया गया।",
+        en = "Okay, no face data was deleted."
+    )
+
+    // Caregiver Mode labels (Hindi + English)
+    val caregiverModeButton = SpokenText("देखभालकर्ता मोड (PIN)", "Caregiver Mode (PIN)")
+    val caregiverTitle = SpokenText("देखभालकर्ता मोड", "Caregiver Mode")
+    val caregiverCreatePinPrompt = SpokenText(
+        "4 से 8 अंकों का नया पिन बनाएँ",
+        "Create a new 4 to 8 digit PIN"
+    )
+    val caregiverEnterPinPrompt = SpokenText(
+        "देखभालकर्ता पिन दर्ज करें",
+        "Enter Caregiver PIN"
+    )
+    val caregiverUnlockButton = SpokenText("खोलें", "Unlock")
+    val caregiverSavePinButton = SpokenText("पिन सेव करें", "Save PIN")
+    val caregiverRenameButton = SpokenText("नाम बदलें", "Rename")
+    val caregiverDeleteButton = SpokenText("हटाएँ", "Delete")
+    val caregiverDeleteAllButton = SpokenText("सबको हटाएँ", "Delete everyone")
+    val caregiverCompletePendingButton = SpokenText("नाम सेव करें", "Save typed name")
+    val caregiverNoPeopleRegistered = SpokenText(
+        "अभी कोई परिचित व्यक्ति सेव नहीं है।",
+        "No registered people stored on this phone."
+    )
+
+    fun caregiverPinInvalid(remainingAttempts: Int): SpokenText = SpokenText(
+        hi = "गलत पिन। $remainingAttempts प्रयास बाकी हैं।",
+        en = "Incorrect PIN. $remainingAttempts attempts remaining."
+    )
+
+    fun caregiverLockedOut(remainingSeconds: Long): SpokenText = SpokenText(
+        hi = "बहुत सारे गलत प्रयास। कृपया $remainingSeconds सेकंड बाद कोशिश करें।",
+        en = "Too many wrong attempts. Locked out for $remainingSeconds seconds."
+    )
+
     fun describe(objects: List<TrackedObject>): SpokenText {
         val visible = objects
             .filter { it.confidence >= DetectionPolicy.MIN_CONFIDENCE }
@@ -409,5 +601,109 @@ object PhraseBook {
             "पढ़ो", "पढ़ें", "पढ़िए", "पढ़कर", "पढ़ के", "क्या लिखा", "लिखा है", "लिखावट"
         )
         return triggers.any { text.contains(it) }
+    }
+
+    fun isTurnOffFaceRecognitionCommand(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return false
+        val triggers = listOf(
+            "turn off face recognition", "disable face recognition", "stop face recognition",
+            "turn off known people", "disable known people",
+            "chehra pehchan band", "chehra pahchan band",
+            "चेहरा पहचान बंद", "चेहरे की पहचान बंद", "परिचित लोग बंद"
+        )
+        return triggers.any { text.contains(it) }
+    }
+
+    fun isDeleteEveryoneCommand(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return false
+        val triggers = listOf(
+            "delete everyone", "forget everyone", "remove everyone", "clear all faces",
+            "delete all faces", "sabko hatao", "sab ko hatao", "sabko bhool jao",
+            "सबको हटाओ", "सब को हटाओ", "सबको हटा दो", "सभी को हटाओ", "सबको भूल जाओ"
+        )
+        return triggers.any { text.contains(it) }
+    }
+
+    /**
+     * Parses `"<name> को भूल जाओ"` / `"<name> को हटाओ"` / `"forget <name>"` / `"delete <name>"`
+     * and returns the extracted `<name>` (or `null` if not a forget-person command).
+     */
+    fun parseForgetPersonCommand(transcript: String): String? {
+        val cleaned = transcript.trim()
+            .replace(Regex("[.,!?।\"'`]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty() || isDeleteEveryoneCommand(cleaned)) return null
+
+        val patterns = listOf(
+            Regex("^(.+?)\\s+को\\s+(?:भूल\\s+जाओ|भूल\\s+जाइए|हटाओ|हटा\\s+दो|हटाइए)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:भूल\\s+जाओ|हटाओ)\\s+(.+?)(?:\\s+को)?$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+ko\\s+(?:bhool\\s+jao|bhul\\s+jao|hatao|hata\\s+do)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:forget|delete|remove)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(cleaned)
+            if (match != null) {
+                val target = match.groupValues[1].trim()
+                val lower = target.lowercase(Locale.ROOT)
+                if (target.isNotEmpty() &&
+                    lower !in setOf("everyone", "all", "सब", "सबको", "सभी")
+                ) {
+                    return target
+                }
+            }
+        }
+        return null
+    }
+
+    fun isYesResponse(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[.,!?।]+"), "")
+            .trim()
+        if (text.isEmpty()) return false
+        val exactOrPrefix = setOf(
+            "yes", "yeah", "yep", "sure", "ok", "okay", "correct", "right",
+            "haan", "han", "ha", "haan ji", "hanji", "bilkul", "sahi", "theek hai",
+            "हाँ", "हा", "हां", "हाँ जी", "हां जी", "जी हाँ", "जी", "बिल्कुल", "सही", "सही है", "ठीक है"
+        )
+        return text in exactOrPrefix || exactOrPrefix.any { text.startsWith("$it ") }
+    }
+
+    fun isNoResponse(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[.,!?।]+"), "")
+            .trim()
+        if (text.isEmpty() || isDontAskTodayResponse(text)) return false
+        val exactOrPrefix = setOf(
+            "no", "nope", "nah", "not now", "wrong", "incorrect",
+            "nahi", "nahin", "na", "nahi ji", "galat",
+            "नहीं", "नही", "ना", "नहीं जी", "गलत", "अभी नहीं"
+        )
+        return text in exactOrPrefix || exactOrPrefix.any { text.startsWith("$it ") }
+    }
+
+    fun isDontAskTodayResponse(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return false
+        val triggers = listOf(
+            "don't ask again today", "do not ask again today", "don't ask today",
+            "do not ask today", "stop asking today", "never ask today",
+            "aaj phir mat poocho", "aaj fir mat pucho", "aaj mat pucho",
+            "आज फिर मत पूछो", "आज मत पूछो", "आज फिर मत पूछना", "आज दोबारा मत पूछो"
+        )
+        return triggers.any { text.contains(it) }
+    }
+
+    fun isCancelCommand(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return false
+        val triggers = listOf(
+            "cancel", "stop", "exit", "abort",
+            "radd karo", "band karo", "ruko",
+            "रद्द करो", "रद्द करें", "रोको", "बंद करो"
+        )
+        return triggers.any { text == it || text.startsWith("$it ") }
     }
 }

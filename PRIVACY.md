@@ -2,31 +2,37 @@
 
 Last updated: 28 November 2026
 
-Drishti Mitra is designed to work without collecting personal data.
+Drishti Mitra is designed to work without collecting or transmitting personal data off the device.
 
 ## What the app uses
 
 - **Camera.** Camera frames are delivered through the local `FrameSource`
   pipeline and analysed on the phone to find nearby objects. Frames are held in
-  memory, converted for the on-device model, and released. No photo or video is
-  saved by Drishti Mitra. (A stub `RemoteCameraFrameSource` exists in code for
-  future wearable camera research, but it opens no network or Bluetooth
-  connections and requests no permissions.)
-- **Microphone.** The microphone is used only after the user taps **Voice**. The
-  app does not save audio. Android's speech-recognition service processes the
-  short request; it is a separate system service.
-- **Vibration.** Used for short tactile feedback when a close object is found.
+  memory, converted for the on-device model, and released. No full camera frame
+  or video is saved by Drishti Mitra. (A stub `RemoteCameraFrameSource` exists
+  in code for future wearable camera research, but it opens no network or
+  Bluetooth connections and requests no permissions.)
+- **Microphone.** The microphone is used only after the user taps **Voice** (or
+  when answering a spoken yes/no prompt during an opt-in Known People
+  registration). The app does not save audio. Android's speech-recognition
+  service processes the short request; it is a separate system service.
+- **Vibration.** Used for short tactile feedback when a close object is found or
+  when long-pressing for scene explanation.
 
 ## What the app stores
 
-The app stores only local preferences on the phone:
+The app stores local preferences on the phone:
 
 - selected language;
 - speech speed;
 - whether automatic alerts are enabled;
 - whether vibration is enabled;
 - whether the introduction has been completed;
-- whether the user has enabled the optional one-time scene model setup in Settings.
+- whether the user has enabled the optional one-time scene model setup in Settings;
+- whether the user has explicitly consented to enable Known People (off by default)
+  and whether optional `64x64` thumbnails are enabled.
+
+### Optional Scene Explanation Model (Phase 2)
 
 If the user chooses to install the optional on-device scene explanation model
 (`gemma-4-E2B-it.litertlm`, Apache-2.0), the `.litertlm` model file is stored
@@ -45,8 +51,33 @@ tapping **पढ़ें / Read** are copied in memory from the latest `FrameSo
 analysis frame, processed locally in RAM, and recycled immediately when
 finished or cancelled.
 
-These preferences and model weights are never uploaded. The app declares no
-`INTERNET` permission. Android backup is disabled for the app.
+### Optional Known People Face Recognition (Phase 4)
+
+Known People is **OFF by default** and is enabled only after an explicit spoken
+and on-screen consent step in Hindi and English. When enabled and the user
+chooses to register a person:
+
+- **Stored locally only:** Only L2-normalized face embedding vectors, the
+  user-chosen display name, and an optional small (`64x64` JPEG) thumbnail for
+  Caregiver Mode are stored in `noBackupFilesDir/faces/faces_encrypted.bin`.
+  Full camera frames are never saved. Thumbnails can be disabled in Settings at
+  any time, which strips all stored thumbnails.
+- **Encrypted at rest:** The store is encrypted with a 256-bit AES-GCM key held
+  in the hardware-backed Android Keystore (`AndroidKeyStore`).
+- **Excluded from backup and transfer:** All face data and Caregiver PIN hashes
+  are stored in no-backup storage and excluded in `backup_rules.xml` and
+  `data_extraction_rules.xml`.
+- **Instant deletion and voice control:** The user can say **"`<name>` को भूल जाओ"**
+  / **"forget `<name>`"**, **"सबको हटाओ"** / **"delete everyone"**, or
+  **"चेहरा पहचान बंद करो"** / **"turn off face recognition"** at any time. If a
+  registration prompt is declined, cancelled, or times out, temporary embeddings
+  are zeroed in memory immediately.
+- **Detailed policy:** See [FACE_DATA_POLICY.md](FACE_DATA_POLICY.md) (designed
+  to support local-only data minimization and user-controlled erasure; formal
+  legal review pending).
+
+These preferences, face records, and model weights are never uploaded. The app
+declares no `INTERNET` permission. Android backup is disabled for the app.
 
 ## System speech services
 
@@ -60,7 +91,9 @@ onboarding notice says so.
 
 - No account, login, advertising, analytics, or crash telemetry.
 - No sale or sharing of personal data.
-- No storage of images, video, or audio.
+- No storage of full camera images, video, or audio.
+- No claim of identity certainty (known people are announced tentatively as
+  `"शायद <name>"` / `"Looks like <name>"`).
 - No claim that the app can detect stairs, drop-offs, drains, or heights. It is
   an assistive aid, not a replacement for a white cane.
 

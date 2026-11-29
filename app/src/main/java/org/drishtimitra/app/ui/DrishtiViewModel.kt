@@ -2,6 +2,7 @@ package org.drishtimitra.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -19,9 +20,16 @@ import kotlinx.coroutines.withContext
 import org.drishtimitra.app.BuildConfig
 import org.drishtimitra.app.domain.AlertTracker
 import org.drishtimitra.app.domain.AppLanguage
+import org.drishtimitra.app.domain.CaregiverPinManager
 import org.drishtimitra.app.domain.DistanceBand
+import org.drishtimitra.app.domain.EmbeddedFaceObservation
+import org.drishtimitra.app.domain.FaceMatchingPolicy
+import org.drishtimitra.app.domain.FaceRegistrationStateMachine
 import org.drishtimitra.app.domain.FrameResult
+import org.drishtimitra.app.domain.KnownPersonTracker
+import org.drishtimitra.app.domain.ObjectKind
 import org.drishtimitra.app.domain.PhraseBook
+import org.drishtimitra.app.domain.RegisteredPerson
 import org.drishtimitra.app.domain.SpeechSpeed
 import org.drishtimitra.app.domain.SpokenText
 import org.drishtimitra.app.speech.SpeechController
@@ -30,15 +38,24 @@ import org.drishtimitra.app.vision.Detector
 import org.drishtimitra.app.vision.DetectorConfig
 import org.drishtimitra.app.vision.DetectorEvaluator
 import org.drishtimitra.app.vision.DetectorFactory
+import org.drishtimitra.app.vision.EncryptedFaceStore
 import org.drishtimitra.app.vision.EvaluationReport
+import org.drishtimitra.app.vision.FaceDetectorEngine
+import org.drishtimitra.app.vision.FaceEvaluationReport
+import org.drishtimitra.app.vision.FaceEvaluator
+import org.drishtimitra.app.vision.FaceEmbedder
+import org.drishtimitra.app.vision.FacePipelineRunner
+import org.drishtimitra.app.vision.FakeFaceEmbedder
 import org.drishtimitra.app.vision.FrameSource
 import org.drishtimitra.app.vision.LiteRtSceneExplainer
+import org.drishtimitra.app.vision.MediaPipeFaceDetectorEngine
 import org.drishtimitra.app.vision.MlKitTextReader
 import org.drishtimitra.app.vision.SceneExplainResult
 import org.drishtimitra.app.vision.SceneExplainer
 import org.drishtimitra.app.vision.SceneModelStore
 import org.drishtimitra.app.vision.TextReadResult
 import org.drishtimitra.app.vision.TextReader
+import org.drishtimitra.app.vision.UnconfiguredCommercialFaceEmbedder
 import java.io.File
 import kotlin.math.roundToLong
 
@@ -46,6 +63,7 @@ enum class Screen {
     ONBOARDING,
     MAIN,
     SETTINGS,
+    CAREGIVER,
     DEBUG_EVAL
 }
 
@@ -73,31 +91,94 @@ data class DrishtiUiState(
     val sceneModelImporting: Boolean = false,
     val sceneModelStatusText: String = "",
     val sceneModelSideloadPath: String = "",
+    // Phase 4: Known People state (OFF by default until explicit user consent)
+    val knownPeopleEnabled: Boolean = false,
+    val knownPeopleSaveThumbnails: Boolean = true,
+    val faceEmbedderAvailable: Boolean = false,
+    val registeredPeople: List<RegisteredPerson> = emptyList(),
+    val caregiverPinConfigured: Boolean = false,
+    val caregiverUnlocked: Boolean = false,
+    val caregiverLockoutSeconds: Long = 0L,
+    val caregiverPinError: String = "",
+    val hasPendingFaceRegistration: Boolean = false,
     val lastMessage: String = "",
     val lastLatencyMs: Long = 0L,
     val debugEvalFolderPath: String = "",
     val debugEvalRunning: Boolean = false,
     val debugEvalProgress: String = "",
-    val debugEvalReport: EvaluationReport? = null
+    val debugEvalReport: EvaluationReport? = null,
+    val debugFaceEvalFolderPath: String = "",
+    val debugFaceEvalReport: FaceEvaluationReport? = null
 )
+
+private class SharedPreferencesPinStorage(
+    private val prefs: SharedPreferences
+) : CaregiverPinManager.PinStorage {
+    companion object {
+        private const val KEY_SALT = "pin_salt_b64"
+        private const val KEY_HASH = "pin_hash_b64"
+        private const val KEY_ITER = "pin_iterations"
+        private const val KEY_FAILED = "pin_failed_attempts"
+        private const val KEY_LOCKOUT_UNTIL = "pin_lockout_until_ms"
+    }
+
+    override var saltBase64: String?
+        get() = prefs.getString(KEY_SALT, null)
+        set(value) = prefs.edit().putString(KEY_SALT, value).apply()
+
+    override var hashBase64: String?
+        get() = prefs.getString(KEY_HASH, null)
+        set(value) = prefs.edit().putString(KEY_HASH, value).apply()
+
+    override var iterationCount: Int
+        get() = prefs.getInt(KEY_ITER, CaregiverPinManager.PBKDF2_ITERATIONS)
+        set(value) = prefs.edit().putInt(KEY_ITER, value).apply()
+
+    override var failedAttempts: Int
+        get() = prefs.getInt(KEY_FAILED, 0)
+        set(value) = prefs.edit().putInt(KEY_FAILED, value).apply()
+
+    override var lockoutUntilEpochMs: Long
+        get() = prefs.getLong(KEY_LOCKOUT_UNTIL, 0L)
+        set(value) = prefs.edit().putLong(KEY_LOCKOUT_UNTIL, value).apply()
+}
 
 class DrishtiViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val PREFS = "drishti_mitra_v2"
+        private const val FACE_SECURITY_PREFS = "drishti_face_security"
         private const val KEY_ONBOARDING = "onboarding_done"
         private const val KEY_LANGUAGE = "language"
         private const val KEY_SPEED = "speed"
         private const val KEY_AUTO_ALERTS = "auto_alerts"
         private const val KEY_VIBRATION = "vibration"
         private const val KEY_SCENE_MODEL_CONSENT = "scene_model_consent"
+        private const val KEY_KNOWN_PEOPLE_ENABLED = "known_people_enabled"
+        private const val KEY_KNOWN_PEOPLE_THUMBNAILS = "known_people_thumbnails"
         const val DEFAULT_EVAL_DIR_NAME = "eval_dataset"
+        const val DEFAULT_FACE_EVAL_DIR_NAME = "face_eval_dataset"
+    }
+
+    private sealed interface PendingVoiceDelete {
+        data class ForgetPerson(val targetName: String) : PendingVoiceDelete
+        data object DeleteEveryone : PendingVoiceDelete
     }
 
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val securityPrefs = application.getSharedPreferences(FACE_SECURITY_PREFS, Context.MODE_PRIVATE)
     private val tracker = AlertTracker()
     private val evaluator = DetectorEvaluator()
+    private val faceEvaluator = FaceEvaluator()
     val sceneModelStore = SceneModelStore(application)
+
+    val encryptedFaceStore = EncryptedFaceStore(application)
+    val knownPersonTracker = KnownPersonTracker()
+    val registrationStateMachine = FaceRegistrationStateMachine()
+    val caregiverPinManager = CaregiverPinManager(SharedPreferencesPinStorage(securityPrefs))
+
+    @Volatile
+    private var pendingVoiceDelete: PendingVoiceDelete? = null
 
     @Volatile
     private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(application, sceneModelStore)
@@ -105,8 +186,20 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var textReader: TextReader = MlKitTextReader()
 
+    @Volatile
+    private var faceDetector: FaceDetectorEngine? = null
+
+    @Volatile
+    private var faceEmbedder: FaceEmbedder = UnconfiguredCommercialFaceEmbedder()
+
+    private val facePipelineRunner = FacePipelineRunner(
+        faceDetectorProvider = { getOrLoadFaceDetector() },
+        faceEmbedderProvider = { faceEmbedder }
+    )
+
     private var sceneExplainJob: Job? = null
     private var readTextJob: Job? = null
+    private var facePipelineJob: Job? = null
 
     @Volatile
     private var detectorConfig: DetectorConfig = DetectorConfig()
@@ -128,6 +221,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         SpeechSpeed.valueOf(prefs.getString(KEY_SPEED, SpeechSpeed.NORMAL.name)!!)
     }.getOrDefault(SpeechSpeed.NORMAL)
     private val initialSceneModelInstalled = sceneModelStore.isModelInstalled()
+    private val initialKnownPeopleEnabled = prefs.getBoolean(KEY_KNOWN_PEOPLE_ENABLED, false)
+    private val initialSaveThumbnails = prefs.getBoolean(KEY_KNOWN_PEOPLE_THUMBNAILS, true)
 
     private val _uiState = MutableStateFlow(
         DrishtiUiState(
@@ -145,6 +240,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 PhraseBook.sceneModelNotInstalledLabel.forLanguage(initialLanguage)
             },
             sceneModelSideloadPath = sceneModelStore.primaryModelFile().absolutePath,
+            knownPeopleEnabled = initialKnownPeopleEnabled,
+            knownPeopleSaveThumbnails = initialSaveThumbnails,
+            faceEmbedderAvailable = faceEmbedder.isAvailable,
+            registeredPeople = encryptedFaceStore.listPeople(),
+            caregiverPinConfigured = caregiverPinManager.isPinConfigured(),
             lastMessage = if (prefs.getBoolean(KEY_ONBOARDING, false)) {
                 PhraseBook.ready.forLanguage(initialLanguage)
             } else {
@@ -239,6 +339,15 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun getOrLoadFaceDetector(): FaceDetectorEngine? {
+        faceDetector?.let { return it }
+        return synchronized(this) {
+            faceDetector ?: runCatching {
+                MediaPipeFaceDetectorEngine(getApplication())
+            }.getOrNull().also { faceDetector = it }
+        }
+    }
+
     fun setCameraPermission(granted: Boolean, announceIfDenied: Boolean = false) {
         val changed = _uiState.value.cameraPermission != granted
         _uiState.update {
@@ -277,6 +386,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     fun onCameraError() {
         if (_uiState.value.cameraError != null) return
         tracker.clear()
+        knownPersonTracker.clear()
         _uiState.update { it.copy(cameraReady = false, cameraError = "Camera bind failed") }
         speak(PhraseBook.cameraError)
     }
@@ -284,6 +394,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private fun onAnalyzerError(t: Throwable) {
         if (_uiState.value.cameraError != null) return
         tracker.clear()
+        knownPersonTracker.clear()
         _uiState.update { it.copy(cameraError = t.message ?: "Frame analysis failed") }
         speak(PhraseBook.cameraError)
     }
@@ -299,6 +410,46 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(lastLatencyMs = result.latencyMs) }
         }
 
+        // Phase 4: Run face pipeline ONLY when the object detector reports a PERSON
+        // (or when actively capturing multi-frame embeddings after the user said "yes"),
+        // at a reduced rate, on a background thread without blocking the camera.
+        val hasPersonDetection = result.detections.any {
+            it.kind == ObjectKind.PERSON && it.confidence >= org.drishtimitra.app.domain.DetectionPolicy.MIN_CONFIDENCE
+        }
+        val isCapturingEmbeddings =
+            registrationStateMachine.state is FaceRegistrationStateMachine.State.CapturingEmbeddings
+
+        if (facePipelineRunner.shouldRun(
+                knownPeopleEnabled = state.knownPeopleEnabled,
+                hasPersonDetection = hasPersonDetection,
+                registrationCapturing = isCapturingEmbeddings,
+                nowMs = now
+            ) &&
+            !state.isExplainingScene &&
+            !state.isReadingText &&
+            facePipelineJob?.isActive != true
+        ) {
+            val frameCopy = cameraAnalyzer.snapshotLatestBitmap()
+            if (frameCopy != null) {
+                facePipelineJob = viewModelScope.launch(Dispatchers.Default) {
+                    try {
+                        val observations = facePipelineRunner.processFrame(
+                            frameBitmap = frameCopy,
+                            includeThumbnails = _uiState.value.knownPeopleSaveThumbnails,
+                            nowMs = now
+                        )
+                        withContext(Dispatchers.Main) {
+                            ingestFaceObservations(observations, now)
+                        }
+                    } finally {
+                        if (!frameCopy.isRecycled) {
+                            frameCopy.recycle()
+                        }
+                    }
+                }
+            }
+        }
+
         val alert = snapshot.alert ?: return
         if (!state.autoAlerts) return
         if (state.isListening) {
@@ -309,6 +460,83 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
         speak(PhraseBook.alert(alert))
         vibrate(critical = alert.distance == DistanceBand.VERY_CLOSE)
+    }
+
+    /**
+     * Feeds [EmbeddedFaceObservation]s into [KnownPersonTracker] and
+     * [FaceRegistrationStateMachine]. Also callable directly in unit/integration tests.
+     */
+    internal fun ingestFaceObservations(
+        observations: List<EmbeddedFaceObservation>,
+        nowMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        val state = _uiState.value
+        if (!state.knownPeopleEnabled) return
+
+        val timeoutTransition = registrationStateMachine.checkTimeout(nowMs)
+        if (timeoutTransition !is FaceRegistrationStateMachine.Transition.None) {
+            applyRegistrationTransition(timeoutTransition)
+        }
+
+        if (registrationStateMachine.state is FaceRegistrationStateMachine.State.CapturingEmbeddings) {
+            val firstQuality = observations.firstOrNull { FaceMatchingPolicy.isQualitySufficient(it.face) }
+            if (firstQuality != null) {
+                val transition = registrationStateMachine.onFrameDuringCapture(
+                    embedding = firstQuality.embedding,
+                    thumbnailJpeg = firstQuality.thumbnailJpeg,
+                    nowMs = nowMs
+                )
+                applyRegistrationTransition(transition)
+            }
+            return
+        }
+
+        val people = encryptedFaceStore.listPeople()
+        val trackingSnapshot = knownPersonTracker.ingest(
+            observations = observations,
+            registeredPeople = people,
+            nowMs = nowMs
+        )
+
+        if (trackingSnapshot.announcements.isNotEmpty() && !state.isListening && !registrationStateMachine.isActive) {
+            speak(PhraseBook.looksLikePeople(trackingSnapshot.announcements))
+            return
+        }
+
+        val unknownCandidate = trackingSnapshot.stableUnknownCandidate
+        if (unknownCandidate != null && !state.isListening && !state.isSpeaking && !registrationStateMachine.isActive) {
+            val transition = registrationStateMachine.considerUnknownFace(
+                candidate = unknownCandidate,
+                nowMs = nowMs,
+                userBusy = state.isExplainingScene || state.isReadingText
+            )
+            applyRegistrationTransition(transition)
+        }
+    }
+
+    private fun applyRegistrationTransition(transition: FaceRegistrationStateMachine.Transition) {
+        _uiState.update {
+            it.copy(hasPendingFaceRegistration = registrationStateMachine.hasPendingCaregiverRegistration)
+        }
+        when (transition) {
+            is FaceRegistrationStateMachine.Transition.None -> Unit
+            is FaceRegistrationStateMachine.Transition.SpeakOnly -> {
+                speak(transition.message)
+            }
+            is FaceRegistrationStateMachine.Transition.SpeakAndListen -> {
+                speak(transition.prompt)
+            }
+            is FaceRegistrationStateMachine.Transition.CompleteRegistration -> {
+                encryptedFaceStore.registerPerson(
+                    name = transition.name,
+                    embeddings = transition.embeddings,
+                    thumbnailJpeg = transition.thumbnailJpeg,
+                    saveThumbnails = _uiState.value.knownPeopleSaveThumbnails
+                )
+                refreshRegisteredPeople()
+                speak(transition.announcement)
+            }
+        }
     }
 
     fun describeAroundMe() {
@@ -339,16 +567,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speak(text)
     }
 
-    /**
-     * Phase 2: Long-press scene explanation.
-     * - Plays haptic + short earcon immediately.
-     * - Takes the latest analysis frame as a copied Bitmap via [CameraAnalyzer.snapshotLatestBitmap]
-     *   (never opens a second camera capture).
-     * - Pauses automatic alerts while the VLM runs and announces that automatic alerts are paused.
-     * - Streams the VLM answer sentence by sentence to TTS.
-     * - Allows cancelling with another tap.
-     * - Handles "model not installed yet" and low-memory devices gracefully by speaking aloud.
-     */
     fun explainScene() {
         speech.playEarcon()
         vibrate(critical = false)
@@ -384,9 +602,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         val detectedObjects = tracker.current(now)
         val language = state.spokenLanguage
 
-        // Pause automatic detector alerts while the VLM runs so that:
-        // 1) CPU/RAM are not contended between EfficientDet-Lite2 and Gemma 4 E2B;
-        // 2) automatic alerts do not interrupt or talk over the streamed scene explanation.
         cameraAnalyzer.isPaused = true
         _uiState.update {
             it.copy(
@@ -410,7 +625,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         accumulatedSentences.append(sentence)
                         val display = accumulatedSentences.toString()
                         _uiState.update { it.copy(lastMessage = display) }
-                        // Queue after the "Analyzing scene..." announcement so sentences play in order.
                         speech.speakSentence(sentence, _uiState.value.language, flush = false)
                     }
                 )
@@ -467,6 +681,15 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     fun setSceneExplainerForTesting(explainer: SceneExplainer) {
         sceneExplainer = explainer
         refreshSceneModelStatus()
+    }
+
+    fun setFaceEmbedderForTesting(embedder: FaceEmbedder) {
+        faceEmbedder = embedder
+        _uiState.update { it.copy(faceEmbedderAvailable = embedder.isAvailable) }
+    }
+
+    fun setFaceDetectorForTesting(detectorEngine: FaceDetectorEngine?) {
+        faceDetector = detectorEngine
     }
 
     fun refreshSceneModelStatus() {
@@ -549,14 +772,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speech.startListening(state.language)
     }
 
-    /**
-     * Phase 3: Read Text action (triggered via the large "पढ़ें / Read" button or voice command).
-     * - Takes a copied Bitmap snapshot from [CameraAnalyzer.snapshotLatestBitmap] (no second capture).
-     * - Runs bundled offline Devanagari + Latin text recognition via [TextReader].
-     * - Reads recognized lines aloud in reading order, switching TTS language per line
-     *   (Hindi for Devanagari lines, English for Latin lines) and skipping OCR noise.
-     * - Asks the user to move or steady the phone if text is cut off at the frame edges or blurry.
-     */
     fun readText() {
         if (_uiState.value.isExplainingScene) {
             cancelSceneExplanation()
@@ -652,12 +867,268 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         textReader = reader
     }
 
-    private fun handleTranscript(text: String) {
-        when {
-            PhraseBook.isReadTextCommand(text) -> readText()
-            PhraseBook.isDescribeCommand(text) -> describeAroundMe()
-            else -> speak(PhraseBook.notUnderstood)
+    // Phase 4: Known People consent, voice commands, and Caregiver Mode actions
+    fun speakKnownPeopleConsent() {
+        speak(PhraseBook.knownPeopleConsentNotice)
+    }
+
+    fun setKnownPeopleEnabled(enabled: Boolean, announce: Boolean = true) {
+        prefs.edit().putBoolean(KEY_KNOWN_PEOPLE_ENABLED, enabled).apply()
+        if (!enabled) {
+            registrationStateMachine.cancelAndDiscard()
+            knownPersonTracker.clear()
+            pendingVoiceDelete = null
         }
+        _uiState.update {
+            it.copy(
+                knownPeopleEnabled = enabled,
+                hasPendingFaceRegistration = registrationStateMachine.hasPendingCaregiverRegistration
+            )
+        }
+        if (announce) {
+            speak(
+                if (enabled) {
+                    PhraseBook.knownPeopleEnabledConfirmation
+                } else {
+                    PhraseBook.knownPeopleDisabledConfirmation
+                }
+            )
+        }
+    }
+
+    fun setKnownPeopleSaveThumbnails(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KNOWN_PEOPLE_THUMBNAILS, enabled).apply()
+        if (!enabled) {
+            encryptedFaceStore.stripAllThumbnails()
+        }
+        _uiState.update {
+            it.copy(
+                knownPeopleSaveThumbnails = enabled,
+                registeredPeople = encryptedFaceStore.listPeople()
+            )
+        }
+    }
+
+    fun refreshRegisteredPeople() {
+        _uiState.update {
+            it.copy(
+                registeredPeople = encryptedFaceStore.listPeople(),
+                hasPendingFaceRegistration = registrationStateMachine.hasPendingCaregiverRegistration
+            )
+        }
+    }
+
+    fun openCaregiverMode() {
+        tracker.clear()
+        val lockoutSec = (caregiverPinManager.remainingLockoutMs() + 999L) / 1000L
+        _uiState.update {
+            it.copy(
+                screen = Screen.CAREGIVER,
+                cameraReady = false,
+                caregiverPinConfigured = caregiverPinManager.isPinConfigured(),
+                caregiverUnlocked = false,
+                caregiverLockoutSeconds = lockoutSec,
+                caregiverPinError = "",
+                registeredPeople = encryptedFaceStore.listPeople(),
+                hasPendingFaceRegistration = registrationStateMachine.hasPendingCaregiverRegistration
+            )
+        }
+    }
+
+    fun closeCaregiverMode() {
+        _uiState.update {
+            it.copy(
+                screen = Screen.SETTINGS,
+                caregiverUnlocked = false,
+                caregiverPinError = ""
+            )
+        }
+    }
+
+    fun createCaregiverPin(pin: String) {
+        val ok = caregiverPinManager.setPin(pin)
+        if (ok) {
+            _uiState.update {
+                it.copy(
+                    caregiverPinConfigured = true,
+                    caregiverUnlocked = true,
+                    caregiverLockoutSeconds = 0L,
+                    caregiverPinError = "",
+                    registeredPeople = encryptedFaceStore.listPeople()
+                )
+            }
+        }
+    }
+
+    fun unlockCaregiverMode(pin: String) {
+        val lang = _uiState.value.spokenLanguage
+        when (val result = caregiverPinManager.verifyPin(pin)) {
+            is CaregiverPinManager.VerifyResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        caregiverUnlocked = true,
+                        caregiverLockoutSeconds = 0L,
+                        caregiverPinError = "",
+                        registeredPeople = encryptedFaceStore.listPeople()
+                    )
+                }
+            }
+            is CaregiverPinManager.VerifyResult.InvalidPin -> {
+                val msg = PhraseBook.caregiverPinInvalid(result.remainingAttempts)
+                _uiState.update {
+                    it.copy(
+                        caregiverUnlocked = false,
+                        caregiverPinError = msg.forLanguage(lang)
+                    )
+                }
+                speak(msg)
+            }
+            is CaregiverPinManager.VerifyResult.LockedOut -> {
+                val sec = (result.remainingLockoutMs + 999L) / 1000L
+                val msg = PhraseBook.caregiverLockedOut(sec)
+                _uiState.update {
+                    it.copy(
+                        caregiverUnlocked = false,
+                        caregiverLockoutSeconds = sec,
+                        caregiverPinError = msg.forLanguage(lang)
+                    )
+                }
+                speak(msg)
+            }
+            is CaregiverPinManager.VerifyResult.PinNotConfigured -> {
+                _uiState.update { it.copy(caregiverPinConfigured = false) }
+            }
+        }
+    }
+
+    fun submitCaregiverTypedRegistrationName(typedName: String) {
+        val completed = registrationStateMachine.submitCaregiverTypedName(typedName) ?: return
+        applyRegistrationTransition(completed)
+    }
+
+    fun renamePersonInCaregiverMode(personId: String, newName: String) {
+        if (!_uiState.value.caregiverUnlocked) return
+        if (encryptedFaceStore.renamePerson(personId, newName)) {
+            refreshRegisteredPeople()
+        }
+    }
+
+    fun deletePersonInCaregiverMode(personId: String) {
+        if (!_uiState.value.caregiverUnlocked) return
+        val name = encryptedFaceStore.listPeople().firstOrNull { it.id == personId }?.name
+        if (encryptedFaceStore.deletePersonById(personId)) {
+            knownPersonTracker.forgetPersonCooldown(personId)
+            refreshRegisteredPeople()
+            if (name != null) {
+                speak(PhraseBook.faceForgotConfirmation(name))
+            }
+        }
+    }
+
+    fun deleteEveryoneInCaregiverMode() {
+        if (!_uiState.value.caregiverUnlocked) return
+        encryptedFaceStore.deleteEveryone()
+        knownPersonTracker.clear()
+        registrationStateMachine.resetAll()
+        refreshRegisteredPeople()
+        speak(PhraseBook.faceDeletedEveryoneConfirmation)
+    }
+
+    internal fun handleTranscript(text: String) {
+        val now = SystemClock.elapsedRealtime()
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+
+        // 1. Always honor global privacy/control commands first (interrupting any active registration
+        // and immediately zeroing temporary embeddings).
+        if (PhraseBook.isTurnOffFaceRecognitionCommand(trimmed)) {
+            setKnownPeopleEnabled(false, announce = true)
+            return
+        }
+
+        if (PhraseBook.isDeleteEveryoneCommand(trimmed)) {
+            registrationStateMachine.cancelAndDiscard()
+            pendingVoiceDelete = PendingVoiceDelete.DeleteEveryone
+            speak(PhraseBook.faceDeleteEveryoneConfirmPrompt)
+            return
+        }
+
+        val forgetTarget = PhraseBook.parseForgetPersonCommand(trimmed)
+        if (forgetTarget != null) {
+            registrationStateMachine.cancelAndDiscard()
+            val exists = encryptedFaceStore.listPeople().any { person ->
+                val pLower = person.name.lowercase()
+                val tLower = forgetTarget.lowercase()
+                pLower == tLower || pLower.contains(tLower) || tLower.contains(pLower)
+            }
+            if (!exists) {
+                pendingVoiceDelete = null
+                speak(PhraseBook.faceNotFoundToForget(forgetTarget))
+            } else {
+                pendingVoiceDelete = PendingVoiceDelete.ForgetPerson(forgetTarget)
+                speak(PhraseBook.faceForgetConfirmPrompt(forgetTarget))
+            }
+            return
+        }
+
+        // 2. Handle confirmation of pending voice delete ("forget <name>" or "delete everyone")
+        val pendingDelete = pendingVoiceDelete
+        if (pendingDelete != null) {
+            pendingVoiceDelete = null
+            if (PhraseBook.isYesResponse(trimmed)) {
+                when (pendingDelete) {
+                    is PendingVoiceDelete.ForgetPerson -> {
+                        val deletedName = encryptedFaceStore.deletePersonByName(pendingDelete.targetName)
+                        refreshRegisteredPeople()
+                        if (deletedName != null) {
+                            speak(PhraseBook.faceForgotConfirmation(deletedName))
+                        } else {
+                            speak(PhraseBook.faceNotFoundToForget(pendingDelete.targetName))
+                        }
+                    }
+                    is PendingVoiceDelete.DeleteEveryone -> {
+                        encryptedFaceStore.deleteEveryone()
+                        knownPersonTracker.clear()
+                        registrationStateMachine.resetAll()
+                        refreshRegisteredPeople()
+                        speak(PhraseBook.faceDeletedEveryoneConfirmation)
+                    }
+                }
+                return
+            } else if (PhraseBook.isNoResponse(trimmed) || PhraseBook.isCancelCommand(trimmed)) {
+                speak(PhraseBook.faceDeleteCancelledConfirmation)
+                return
+            }
+        }
+
+        // 3. If user issues a standard "read text" or "describe around me" command while a registration
+        // flow is active, interrupt and discard temporary face embeddings immediately.
+        if (PhraseBook.isReadTextCommand(trimmed)) {
+            if (registrationStateMachine.isActive) {
+                registrationStateMachine.cancelAndDiscard()
+                _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+            }
+            readText()
+            return
+        }
+
+        if (PhraseBook.isDescribeCommand(trimmed)) {
+            if (registrationStateMachine.isActive) {
+                registrationStateMachine.cancelAndDiscard()
+                _uiState.update { it.copy(hasPendingFaceRegistration = false) }
+            }
+            describeAroundMe()
+            return
+        }
+
+        // 4. If the registration state machine is active, route the voice response to it.
+        if (registrationStateMachine.isActive) {
+            val transition = registrationStateMachine.onVoiceTranscript(trimmed, now)
+            applyRegistrationTransition(transition)
+            return
+        }
+
+        speak(PhraseBook.notUnderstood)
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -748,6 +1219,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             ?: File(app.filesDir, DEFAULT_EVAL_DIR_NAME)
     }
 
+    fun defaultFaceEvalDirectory(): File {
+        val app = getApplication<Application>()
+        return app.getExternalFilesDir(DEFAULT_FACE_EVAL_DIR_NAME)
+            ?: File(app.filesDir, DEFAULT_FACE_EVAL_DIR_NAME)
+    }
+
     fun openDebugEvaluation(customFolderPath: String? = null) {
         if (!BuildConfig.DEBUG) return
         tracker.clear()
@@ -757,7 +1234,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 screen = Screen.DEBUG_EVAL,
                 cameraReady = false,
-                debugEvalFolderPath = path
+                debugEvalFolderPath = path,
+                debugFaceEvalFolderPath = defaultFaceEvalDirectory().absolutePath
             )
         }
     }
@@ -815,6 +1293,48 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Phase 4 debug-only FAR/FRR evaluation runner over a local folder of consented
+     * test photos (`enrolled/<person>` and `probes/<person_or_unknown>`).
+     * Uses the configured [faceEmbedder] if available, or [FakeFaceEmbedder] in the
+     * debug harness so the FAR/FRR evaluation pipeline can be verified before commercial
+     * embedding weights are installed.
+     */
+    fun runDebugFaceEvaluation(folderOverride: File? = null) {
+        if (!BuildConfig.DEBUG) return
+        if (_uiState.value.debugEvalRunning) return
+
+        val folder = folderOverride ?: File(
+            _uiState.value.debugFaceEvalFolderPath.ifBlank { defaultFaceEvalDirectory().absolutePath }
+        )
+        _uiState.update {
+            it.copy(
+                debugFaceEvalFolderPath = folder.absolutePath,
+                debugEvalRunning = true,
+                debugFaceEvalReport = null
+            )
+        }
+        speak(PhraseBook.debugEvalRunning)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val evalEmbedder = if (faceEmbedder.isAvailable) faceEmbedder else FakeFaceEmbedder()
+            val report = faceEvaluator.evaluateFolder(
+                folder = folder,
+                embedder = evalEmbedder,
+                detector = getOrLoadFaceDetector()
+            )
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        debugEvalRunning = false,
+                        debugFaceEvalReport = report
+                    )
+                }
+                speak(PhraseBook.debugFaceEvalSummary(report.totalProbesEvaluated))
+            }
+        }
+    }
+
     fun replayOnboarding() {
         tracker.clear()
         _uiState.update {
@@ -861,7 +1381,13 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         try {
             sceneExplainJob?.cancel()
+            facePipelineJob?.cancel()
             sceneExplainer.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            faceDetector?.close()
+            faceEmbedder.close()
         } catch (_: Throwable) {
         }
         try {
@@ -873,7 +1399,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         } catch (_: Throwable) {
         }
         detector = null
+        faceDetector = null
         tracker.clear()
+        knownPersonTracker.clear()
+        registrationStateMachine.cancelAndDiscard()
         speech.shutdown()
     }
 }

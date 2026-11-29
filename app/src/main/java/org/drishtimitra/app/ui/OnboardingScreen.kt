@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,15 +44,19 @@ import org.drishtimitra.app.ui.theme.Border
 import org.drishtimitra.app.ui.theme.Danger
 import org.drishtimitra.app.ui.theme.Info
 import org.drishtimitra.app.ui.theme.OnAmber
+import org.drishtimitra.app.ui.theme.Success
 import org.drishtimitra.app.ui.theme.TextPrimary
 import org.drishtimitra.app.ui.theme.TextSecondary
 
 @Composable
 fun OnboardingScreen(
     language: AppLanguage,
+    knownPeopleEnabled: Boolean = false,
     onListenAgain: () -> Unit,
     onStart: () -> Unit,
-    onToggleLanguage: () -> Unit
+    onToggleLanguage: () -> Unit,
+    onListenKnownPeopleConsent: () -> Unit = {},
+    onSetKnownPeopleConsent: (Boolean) -> Unit = {}
 ) {
     AppBackground {
         Column(
@@ -164,6 +167,55 @@ fun OnboardingScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = TextPrimary
                     )
+                }
+
+                // Phase 4: Explicit spoken + on-screen opt-in consent step for Known People (OFF by default).
+                SectionCard(borderColor = if (knownPeopleEnabled) Success else Border) {
+                    Text(
+                        text = PhraseBook.knownPeopleSectionTitle.forLanguage(language),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (knownPeopleEnabled) Success else Amber
+                    )
+                    Text(
+                        text = PhraseBook.knownPeopleConsentNotice.forLanguage(language),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    OutlinedButton(
+                        onClick = onListenKnownPeopleConsent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("onboarding_known_people_listen_consent"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(2.dp, Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(PhraseBook.knownPeopleReadConsentButton.forLanguage(language))
+                    }
+                    OutlinedButton(
+                        onClick = { onSetKnownPeopleConsent(!knownPeopleEnabled) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("onboarding_known_people_consent_toggle"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(2.dp, if (knownPeopleEnabled) Success else Amber),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (knownPeopleEnabled) Success else Amber
+                        )
+                    ) {
+                        Text(
+                            text = if (knownPeopleEnabled) {
+                                PhraseBook.knownPeopleDisableButton.forLanguage(language)
+                            } else {
+                                PhraseBook.knownPeopleEnableButton.forLanguage(language)
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 

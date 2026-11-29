@@ -1,13 +1,12 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Drishti Mitra sets android:allowBackup="false" in AndroidManifest.xml.
+         As defense-in-depth, all local face embeddings, thumbnails, and caregiver PIN
+         hashes are stored in noBackupFilesDir and explicitly excluded here. -->
+    <exclude domain="file" path="faces" />
+    <exclude domain="file" path="faces/" />
+    <exclude domain="file" path="faces_encrypted.bin" />
+    <exclude domain="root" path="no_backup" />
+    <exclude domain="sharedpref" path="drishti_face_security.xml" />
+    <exclude domain="sharedpref" path="drishti_mitra_v2.xml" />
 </full-backup-content>
