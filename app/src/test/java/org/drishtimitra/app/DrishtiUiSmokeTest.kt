@@ -242,4 +242,48 @@ class DrishtiUiSmokeTest {
         compose.onNodeWithTag("face_debug_ptt_button").performClick()
         assertTrue(pttClicked)
     }
+
+    @Test
+    fun sceneDebugScreenDisplaysStageTimingsMemoryThermalAndActions() {
+        var runClicked = false
+        var toggleSimulatedClicked = false
+        val state = DrishtiUiState(
+            screen = Screen.SCENE_DEBUG,
+            language = AppLanguage.ENGLISH,
+            spokenLanguage = AppLanguage.ENGLISH,
+            sceneModelInstalled = true,
+            sceneModelSideloadPath = "/storage/emulated/0/Android/data/org.drishtimitra.app/files/models/gemma-4-E2B-it.litertlm (2580 MB)",
+            sceneStageLabel = "Finished: 1420 ms",
+            sceneStageHistoryText = "ModelFilePresent -> FrameCaptured -> ModelLoaded -> InferenceStarted -> FirstToken -> Finished",
+            sceneModelLoadTimeMs = 310L,
+            sceneFirstTokenTimeMs = 640L,
+            sceneTotalDurationMs = 1420L,
+            sceneFrameInfoText = "640x480 (184 KB PNG)",
+            sceneMemoryThermalText = "heapFree=42MB heapUsed=28MB/256MB | ramAvail=3120MB/7800MB lowMem=false | thermal=NONE (0)",
+            lastMessage = "A wooden chair is ahead."
+        )
+        compose.setContent {
+            DrishtiTheme {
+                org.drishtimitra.app.ui.SceneDebugScreen(
+                    uiState = state,
+                    onRunSceneExplanation = { runClicked = true },
+                    onCancelSceneExplanation = {},
+                    onToggleSpokenDiagnostics = {},
+                    onToggleSimulatedRunner = { toggleSimulatedClicked = true },
+                    onOpenModelSetup = {},
+                    onClose = {}
+                )
+            }
+        }
+        compose.onNodeWithTag("scene_debug_screen").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_litert_version").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_model_status").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_current_stage").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_timings").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_memory_thermal").assertIsDisplayed()
+        compose.onNodeWithTag("scene_debug_run_button").performScrollTo().performClick()
+        assertTrue(runClicked)
+        compose.onNodeWithTag("scene_debug_toggle_simulated_runner").performScrollTo().performClick()
+        assertTrue(toggleSimulatedClicked)
+    }
 }

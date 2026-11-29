@@ -3,6 +3,7 @@ package org.drishtimitra.app.ui
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -58,9 +59,13 @@ import org.drishtimitra.app.vision.LiteRtSceneExplainer
 import org.drishtimitra.app.vision.MediaPipeFaceDetectorEngine
 import org.drishtimitra.app.vision.MediaPipeFaceEmbedder
 import org.drishtimitra.app.vision.MlKitTextReader
+import org.drishtimitra.app.vision.SCENE_TAG
+import org.drishtimitra.app.vision.SceneDiagnosticsCollector
 import org.drishtimitra.app.vision.SceneExplainResult
 import org.drishtimitra.app.vision.SceneExplainer
 import org.drishtimitra.app.vision.SceneModelStore
+import org.drishtimitra.app.vision.SceneStage
+import org.drishtimitra.app.vision.SimulatedSceneLmRunner
 import org.drishtimitra.app.vision.TextReadResult
 import org.drishtimitra.app.vision.TextReader
 import java.io.File
@@ -74,6 +79,7 @@ enum class Screen {
     CAREGIVER,
     VOICE_DEBUG,
     FACE_DEBUG,
+    SCENE_DEBUG,
     DEBUG_EVAL
 }
 
@@ -106,6 +112,17 @@ data class DrishtiUiState(
     val sceneModelImporting: Boolean = false,
     val sceneModelStatusText: String = "",
     val sceneModelSideloadPath: String = "",
+    val sceneCurrentStage: SceneStage = SceneStage.IDLE,
+    val sceneStageLabel: String = SceneStage.IDLE.label,
+    val sceneStageHistoryText: String = SceneStage.IDLE.label,
+    val sceneModelLoadTimeMs: Long = 0L,
+    val sceneFirstTokenTimeMs: Long = 0L,
+    val sceneTotalDurationMs: Long = 0L,
+    val sceneFrameInfoText: String = "None",
+    val sceneMemoryThermalText: String = "",
+    val sceneLastErrorText: String = "",
+    val sceneSpokenDiagnosticsEnabled: Boolean = true,
+    val usingSimulatedSceneRunner: Boolean = false,
     // Phase 4: Known People state (OFF by default until explicit user consent)
     val knownPeopleEnabled: Boolean = false,
     val knownPeopleSaveThumbnails: Boolean = true,
@@ -863,23 +880,122 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val state = _uiState.value
-        if (!state.cameraPermission) {
+        val onDebugScreen = state.screen == Screen.SCENE_DEBUG
+        if (!onDebugScreen && !state.cameraPermission) {
             speak(PhraseBook.cameraPermission)
             return
         }
-        if (state.cameraError != null) {
+        if (!onDebugScreen && state.cameraError != null) {
             speak(PhraseBook.cameraError)
             return
         }
 
+        val stageHistory = mutableListOf<String>()
+        fun recordStage(stage: SceneStage, detail: String = "", metricMs: Long = 0L) {
+            val diag = SceneDiagnosticsCollector.collect(getApplication())
+            val entry = if (detail.isNotBlank()) "${stage.label}: $detail" else stage.label
+            synchronized(stageHistory) {
+                stageHistory += entry
+            }
+            val historyStr = synchronized(stageHistory) {
+                stageHistory.joinToString("\n -> ")
+            }
+            Log.i(
+                SCENE_TAG,
+                "UI stage=${stage.label} detail='$detail' metricMs=$metricMs | ${diag.toCompactSummary()}"
+            )
+            _uiState.update { current ->
+                current.copy(
+                    sceneCurrentStage = stage,
+                    sceneStageLabel = entry,
+                    sceneStageHistoryText = historyStr,
+                    sceneMemoryThermalText = diag.toCompactSummary(),
+                    sceneFrameInfoText = if (stage == SceneStage.FRAME_CAPTURED && detail.isNotBlank()) {
+                        detail
+                    } else {
+                        current.sceneFrameInfoText
+                    },
+                    sceneModelLoadTimeMs = if (stage == SceneStage.MODEL_LOADED && metricMs > 0L) {
+                        metricMs
+                    } else {
+                        current.sceneModelLoadTimeMs
+                    },
+                    sceneFirstTokenTimeMs = if (stage == SceneStage.FIRST_TOKEN && metricMs > 0L) {
+                        metricMs
+                    } else {
+                        current.sceneFirstTokenTimeMs
+                    },
+                    sceneTotalDurationMs = if (stage == SceneStage.FINISHED && metricMs > 0L) {
+                        metricMs
+                    } else {
+                        current.sceneTotalDurationMs
+                    },
+                    sceneLastErrorText = if (
+                        stage == SceneStage.ERROR ||
+                        stage == SceneStage.MODEL_LOAD_FAILED ||
+                        stage == SceneStage.MODEL_MISSING ||
+                        stage == SceneStage.TIMEOUT
+                    ) {
+                        detail
+                    } else if (stage == SceneStage.MODEL_FILE_PRESENT) {
+                        ""
+                    } else {
+                        current.sceneLastErrorText
+                    }
+                )
+            }
+
+            if (_uiState.value.sceneSpokenDiagnosticsEnabled) {
+                val spokenStage: SpokenText? = when (stage) {
+                    SceneStage.MODEL_FILE_PRESENT -> PhraseBook.sceneStageModelPresent(metricMs)
+                    SceneStage.FRAME_CAPTURED -> PhraseBook.sceneStageFrameCaptured
+                    SceneStage.MODEL_LOADED -> PhraseBook.sceneStageModelLoaded(metricMs)
+                    SceneStage.INFERENCE_STARTED -> PhraseBook.sceneStageInferenceStarted
+                    SceneStage.FIRST_TOKEN -> PhraseBook.sceneStageFirstToken(metricMs)
+                    SceneStage.FINISHED -> PhraseBook.sceneStageFinished
+                    else -> null
+                }
+                if (spokenStage != null) {
+                    val currentLang = _uiState.value.language
+                    speech.speakSentence(
+                        sentence = spokenStage.forLanguage(currentLang),
+                        language = currentLang,
+                        flush = false
+                    )
+                }
+            }
+        }
+
         refreshSceneModelStatus()
         if (!sceneExplainer.isModelInstalled) {
+            val searchedPaths = sceneModelStore.searchedPathsDescription()
+            recordStage(
+                stage = SceneStage.MODEL_MISSING,
+                detail = "Missing ($searchedPaths)"
+            )
+            Log.w(
+                SCENE_TAG,
+                "Scene explanation aborted: model file missing. Searched: $searchedPaths"
+            )
             speak(PhraseBook.sceneModelNotInstalled)
             return
         }
 
-        val snapshot = cameraAnalyzer.snapshotLatestBitmap()
+        val snapshot = cameraAnalyzer.snapshotLatestBitmap() ?: if (onDebugScreen) {
+            Log.i(
+                SCENE_TAG,
+                "No live camera frame while on SceneDebugScreen -> creating 320x240 synthetic diagnostic frame"
+            )
+            Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        } else {
+            null
+        }
         if (snapshot == null) {
+            recordStage(
+                stage = SceneStage.ERROR,
+                detail = "No camera frame available yet"
+            )
+            Log.w(SCENE_TAG, "Scene explanation aborted: cameraAnalyzer.snapshotLatestBitmap() returned null")
             speak(PhraseBook.sceneNoFrame)
             return
         }
@@ -892,6 +1008,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 isExplainingScene = true,
+                sceneModelLoadTimeMs = 0L,
+                sceneFirstTokenTimeMs = 0L,
+                sceneTotalDurationMs = 0L,
+                sceneLastErrorText = "",
                 lastMessage = PhraseBook.sceneExplainingPausedAlerts.forLanguage(language)
             )
         }
@@ -904,6 +1024,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     frameBitmap = snapshot,
                     currentDetections = detectedObjects,
                     language = language,
+                    onStage = { stage, detail, metricMs ->
+                        recordStage(stage, detail, metricMs)
+                    },
                     onSentence = { sentence, _ ->
                         if (accumulatedSentences.isNotEmpty()) {
                             accumulatedSentences.append(' ')
@@ -917,13 +1040,52 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
                 withContext(Dispatchers.Main) {
                     when (result) {
-                        is SceneExplainResult.Success -> Unit
+                        is SceneExplainResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    sceneModelLoadTimeMs = if (result.modelLoadTimeMs > 0L) {
+                                        result.modelLoadTimeMs
+                                    } else {
+                                        it.sceneModelLoadTimeMs
+                                    },
+                                    sceneFirstTokenTimeMs = if (result.firstTokenTimeMs > 0L) {
+                                        result.firstTokenTimeMs
+                                    } else {
+                                        it.sceneFirstTokenTimeMs
+                                    },
+                                    sceneTotalDurationMs = if (result.totalDurationMs > 0L) {
+                                        result.totalDurationMs
+                                    } else {
+                                        it.sceneTotalDurationMs
+                                    }
+                                )
+                            }
+                        }
                         is SceneExplainResult.Cancelled -> Unit
                         is SceneExplainResult.NoFrameAvailable -> {
                             speak(PhraseBook.sceneNoFrame)
                         }
                         is SceneExplainResult.ModelNotInstalled -> {
                             speak(PhraseBook.sceneModelNotInstalled)
+                        }
+                        is SceneExplainResult.ModelLoadFailed -> {
+                            val summary = PhraseBook.describe(detectedObjects)
+                            val stageMsg = PhraseBook.sceneStageModelLoadFailed(result.reason)
+                            val fallback = SpokenText(
+                                hi = stageMsg.hi + " " + summary.hi,
+                                en = stageMsg.en + " " + summary.en
+                            )
+                            speak(fallback)
+                        }
+                        is SceneExplainResult.TimedOut -> {
+                            val timeoutSec = (result.timeoutMs / 1000L).coerceAtLeast(1L)
+                            val summary = PhraseBook.describe(detectedObjects)
+                            val timeoutMsg = PhraseBook.sceneStageTimeout(timeoutSec)
+                            val fallback = SpokenText(
+                                hi = timeoutMsg.hi + " " + summary.hi,
+                                en = timeoutMsg.en + " " + summary.en
+                            )
+                            speak(fallback)
                         }
                         is SceneExplainResult.LowMemory -> {
                             val summary = PhraseBook.describe(detectedObjects)
@@ -935,9 +1097,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         }
                         is SceneExplainResult.Failure -> {
                             val summary = PhraseBook.describe(detectedObjects)
+                            val errMsg = PhraseBook.sceneStageError(result.reason)
                             val fallback = SpokenText(
-                                hi = PhraseBook.sceneErrorFallback.hi + " " + summary.hi,
-                                en = PhraseBook.sceneErrorFallback.en + " " + summary.en
+                                hi = errMsg.hi + " " + summary.hi,
+                                en = errMsg.en + " " + summary.en
                             )
                             speak(fallback)
                         }
@@ -955,13 +1118,53 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelSceneExplanation() {
         if (!_uiState.value.isExplainingScene && sceneExplainJob?.isActive != true) return
+        Log.i(SCENE_TAG, "Cancelling active scene explanation on user action")
         sceneExplainer.cancel()
         sceneExplainJob?.cancel()
         sceneExplainJob = null
         cameraAnalyzer.isPaused = false
         speech.stopSpeaking()
-        _uiState.update { it.copy(isExplainingScene = false) }
+        val diag = SceneDiagnosticsCollector.collect(getApplication())
+        _uiState.update {
+            it.copy(
+                isExplainingScene = false,
+                sceneCurrentStage = SceneStage.CANCELLED,
+                sceneStageLabel = SceneStage.CANCELLED.label,
+                sceneStageHistoryText = it.sceneStageHistoryText + "\n -> " + SceneStage.CANCELLED.label,
+                sceneMemoryThermalText = diag.toCompactSummary()
+            )
+        }
         speak(PhraseBook.sceneCancelled, flush = true)
+    }
+
+    fun toggleSceneSpokenDiagnostics() {
+        val next = !_uiState.value.sceneSpokenDiagnosticsEnabled
+        Log.i(SCENE_TAG, "Spoken stage announcements set to $next")
+        _uiState.update { it.copy(sceneSpokenDiagnosticsEnabled = next) }
+    }
+
+    fun toggleSimulatedSceneRunner() {
+        val enableSimulated = !_uiState.value.usingSimulatedSceneRunner
+        try {
+            sceneExplainer.close()
+        } catch (_: Throwable) {
+        }
+        val app = getApplication<Application>()
+        sceneExplainer = if (enableSimulated) {
+            Log.i(SCENE_TAG, "Switched SceneExplainer to SimulatedSceneLmRunner for on-device stage diagnostics")
+            LiteRtSceneExplainer(
+                modelStore = sceneModelStore,
+                memoryGuard = org.drishtimitra.app.vision.AndroidMemoryGuard(app),
+                runner = SimulatedSceneLmRunner(),
+                context = app,
+                allowSimulatedWithoutModelFile = true
+            )
+        } else {
+            Log.i(SCENE_TAG, "Switched SceneExplainer to production OfficialLiteRtLmRunner")
+            LiteRtSceneExplainer(app, sceneModelStore)
+        }
+        _uiState.update { it.copy(usingSimulatedSceneRunner = enableSimulated) }
+        refreshSceneModelStatus()
     }
 
     fun setSceneExplainerForTesting(explainer: SceneExplainer) {
@@ -1007,8 +1210,14 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshSceneModelStatus() {
-        val installed = sceneExplainer.isModelInstalled || sceneModelStore.isModelInstalled()
+        val resolvedFile = sceneModelStore.resolveInstalledModelFile()
+        val installed = sceneExplainer.isModelInstalled || resolvedFile != null
         val lang = _uiState.value.spokenLanguage
+        val diag = SceneDiagnosticsCollector.collect(getApplication())
+        val pathSummary = resolvedFile?.let { file ->
+            val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
+            "${file.absolutePath} (${sizeMb} MB)"
+        } ?: sceneModelStore.searchedPathsDescription()
         _uiState.update {
             it.copy(
                 sceneModelInstalled = installed,
@@ -1017,7 +1226,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     PhraseBook.sceneModelNotInstalledLabel.forLanguage(lang)
                 },
-                sceneModelSideloadPath = sceneModelStore.primaryModelFile().absolutePath
+                sceneModelSideloadPath = pathSummary,
+                sceneMemoryThermalText = diag.toCompactSummary()
             )
         }
     }
@@ -1621,6 +1831,24 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeFaceDebug() {
+        _uiState.update { it.copy(screen = Screen.MAIN) }
+    }
+
+    fun openSceneDebug() {
+        tracker.clear()
+        refreshSceneModelStatus()
+        val diag = SceneDiagnosticsCollector.collect(getApplication())
+        Log.i(SCENE_TAG, "Opening SceneDebugScreen | ${diag.toCompactSummary()}")
+        _uiState.update {
+            it.copy(
+                screen = Screen.SCENE_DEBUG,
+                cameraReady = false,
+                sceneMemoryThermalText = diag.toCompactSummary()
+            )
+        }
+    }
+
+    fun closeSceneDebug() {
         _uiState.update { it.copy(screen = Screen.MAIN) }
     }
 

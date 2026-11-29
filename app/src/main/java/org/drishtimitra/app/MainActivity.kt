@@ -39,6 +39,7 @@ import org.drishtimitra.app.ui.FaceDebugScreen
 import org.drishtimitra.app.ui.MainScreen
 import org.drishtimitra.app.ui.OnboardingScreen
 import org.drishtimitra.app.ui.PermissionScreen
+import org.drishtimitra.app.ui.SceneDebugScreen
 import org.drishtimitra.app.ui.Screen
 import org.drishtimitra.app.ui.SettingsScreen
 import org.drishtimitra.app.ui.VoiceDebugScreen
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
             intent?.getBooleanExtra("debug_eval", false) == true
         val launchDebugVoice = intent?.getBooleanExtra("debug_voice", false) == true
         val launchDebugFace = intent?.getBooleanExtra("debug_face", false) == true
+        val launchDebugScene = intent?.getBooleanExtra("debug_scene", false) == true
         val evalDirExtra = if (BuildConfig.DEBUG) intent?.getStringExtra("eval_dir") else null
         setContent {
             DrishtiTheme {
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
                     launchDebugEval = launchDebugEval,
                     launchDebugVoice = launchDebugVoice,
                     launchDebugFace = launchDebugFace,
+                    launchDebugScene = launchDebugScene,
                     debugEvalDir = evalDirExtra,
                     registerVolumeUpPushToTalk = { handler ->
                         volumeUpPushToTalkHandler = handler
@@ -99,6 +102,7 @@ fun DrishtiApp(
     launchDebugEval: Boolean = false,
     launchDebugVoice: Boolean = false,
     launchDebugFace: Boolean = false,
+    launchDebugScene: Boolean = false,
     debugEvalDir: String? = null,
     registerVolumeUpPushToTalk: (((() -> Boolean)?) -> Unit)? = null
 ) {
@@ -180,7 +184,8 @@ fun DrishtiApp(
             if (
                 currentScreen == Screen.MAIN ||
                 currentScreen == Screen.VOICE_DEBUG ||
-                currentScreen == Screen.FACE_DEBUG
+                currentScreen == Screen.FACE_DEBUG ||
+                currentScreen == Screen.SCENE_DEBUG
             ) {
                 currentTriggerPushToTalk()
                 true
@@ -214,7 +219,9 @@ fun DrishtiApp(
     LaunchedEffect(Unit) {
         viewModel.setCameraPermission(hasCamera)
         viewModel.setMicPermission(hasMic)
-        if (launchDebugFace) {
+        if (launchDebugScene) {
+            viewModel.openSceneDebug()
+        } else if (launchDebugFace) {
             viewModel.openFaceDebug()
         } else if (launchDebugVoice) {
             viewModel.openVoiceDebug()
@@ -296,7 +303,8 @@ fun DrishtiApp(
             onSetKnownPeopleThumbnails = viewModel::setKnownPeopleSaveThumbnails,
             onOpenCaregiverMode = viewModel::openCaregiverMode,
             onOpenVoiceDebug = viewModel::openVoiceDebug,
-            onOpenFaceDebug = viewModel::openFaceDebug
+            onOpenFaceDebug = viewModel::openFaceDebug,
+            onOpenSceneDebug = viewModel::openSceneDebug
         )
 
         Screen.CAREGIVER -> CaregiverScreen(
@@ -331,6 +339,16 @@ fun DrishtiApp(
             },
             onToggleTestFakeEmbedder = viewModel::toggleTestFakeEmbedder,
             onBack = viewModel::closeFaceDebug
+        )
+
+        Screen.SCENE_DEBUG -> SceneDebugScreen(
+            uiState = state,
+            onRunSceneExplanation = viewModel::explainScene,
+            onCancelSceneExplanation = viewModel::cancelSceneExplanation,
+            onToggleSpokenDiagnostics = viewModel::toggleSceneSpokenDiagnostics,
+            onToggleSimulatedRunner = viewModel::toggleSimulatedSceneRunner,
+            onOpenModelSetup = viewModel::openSettings,
+            onClose = viewModel::closeSceneDebug
         )
 
         Screen.DEBUG_EVAL -> DebugEvaluationScreen(

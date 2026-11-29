@@ -39,18 +39,21 @@ sealed class SceneModelStatus {
  */
 class SceneModelStore(
     private val modelsDir: File,
+    private val fallbackModelsDir: File? = null,
     private val contentResolverProvider: (() -> android.content.ContentResolver)? = null
 ) {
 
     constructor(context: Context) : this(
         modelsDir = context.getExternalFilesDir(MODELS_DIR_NAME)
             ?: File(context.filesDir, MODELS_DIR_NAME),
+        fallbackModelsDir = File(context.filesDir, MODELS_DIR_NAME),
         contentResolverProvider = { context.applicationContext.contentResolver }
     )
 
     companion object {
         const val MODELS_DIR_NAME = "models"
         const val MODEL_FILENAME = "gemma-4-E2B-it.litertlm"
+        const val PRIMARY_MODEL_FILENAME = MODEL_FILENAME
         const val FALLBACK_GEMMA3N_FILENAME = "gemma-3n-E2B-it-int4.litertlm"
         const val PART_SUFFIX = ".part"
 
@@ -81,33 +84,54 @@ class SceneModelStore(
         if (!modelsDir.exists()) {
             modelsDir.mkdirs()
         }
+        if (fallbackModelsDir != null && !fallbackModelsDir.exists()) {
+            fallbackModelsDir.mkdirs()
+        }
     }
 
     fun primaryModelFile(): File = File(modelsDir, MODEL_FILENAME)
 
     fun partModelFile(): File = File(modelsDir, "$MODEL_FILENAME$PART_SUFFIX")
 
+    fun candidateDirectories(): List<File> =
+        listOfNotNull(modelsDir, fallbackModelsDir).distinctBy { it.absolutePath }
+
+    fun searchedPathsDescription(): String =
+        candidateDirectories().joinToString(" | ") { File(it, MODEL_FILENAME).absolutePath }
+
     /**
-     * Resolves the installed `.litertlm` model file if present and non-empty.
+     * Resolves the installed `.litertlm` model file if present and non-empty across
+     * all candidate model directories (`externalFilesDir/models` and `filesDir/models`).
      * Prefers [MODEL_FILENAME] (`gemma-4-E2B-it.litertlm`, Apache-2.0) and also
-     * recognizes [FALLBACK_GEMMA3N_FILENAME] if sideloaded by the user.
+     * recognizes [FALLBACK_GEMMA3N_FILENAME] or any non-partial `.litertlm` bundle.
      */
     fun resolveInstalledModelFile(): File? {
-        val primary = primaryModelFile()
-        if (primary.isFile && primary.length() >= MIN_VALID_MODEL_BYTES) {
-            return primary
-        }
-        val alt = File(modelsDir, FALLBACK_GEMMA3N_FILENAME)
-        if (alt.isFile && alt.length() >= MIN_VALID_MODEL_BYTES) {
-            return alt
-        }
-        return modelsDir.listFiles()
-            ?.firstOrNull {
-                it.isFile &&
-                    it.name.endsWith(".litertlm") &&
-                    !it.name.endsWith(PART_SUFFIX) &&
-                    it.length() >= MIN_VALID_MODEL_BYTES
+        val dirs = candidateDirectories()
+        for (dir in dirs) {
+            val primary = File(dir, MODEL_FILENAME)
+            if (primary.isFile && primary.length() >= MIN_VALID_MODEL_BYTES) {
+                return primary
             }
+        }
+        for (dir in dirs) {
+            val alt = File(dir, FALLBACK_GEMMA3N_FILENAME)
+            if (alt.isFile && alt.length() >= MIN_VALID_MODEL_BYTES) {
+                return alt
+            }
+        }
+        for (dir in dirs) {
+            val anyLitertLm = dir.listFiles()
+                ?.firstOrNull {
+                    it.isFile &&
+                        it.name.endsWith(".litertlm") &&
+                        !it.name.endsWith(PART_SUFFIX) &&
+                        it.length() >= MIN_VALID_MODEL_BYTES
+                }
+            if (anyLitertLm != null) {
+                return anyLitertLm
+            }
+        }
+        return null
     }
 
     fun isModelInstalled(): Boolean = resolveInstalledModelFile() != null

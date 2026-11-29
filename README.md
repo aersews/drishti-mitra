@@ -39,17 +39,25 @@ app can honestly measure.
   takes a copied `Bitmap` snapshot from `FrameSource.snapshotLatestBitmap()`,
   pauses automatic detector alerts (and announces that they are paused), and
   runs an on-device vision-language model (`gemma-4-E2B-it.litertlm`, Apache-2.0)
-  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`).
+  via Google's LiteRT-LM Kotlin API (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`,
+  using `EngineConfig(..., maxNumTokens = 2048, visionBackend = Backend.GPU())`
+  with automatic CPU fallback and `Contents.of(Content.ImageBytes(...), Content.Text(...))`).
   The prompt is grounded with the detector's current confirmed objects
   (object label, direction, and coarse distance band) and instructs the model to
   describe only what is visible, mention rough positions, say `"मुझे पक्का नहीं पता"`
   / `"I'm not sure"` when uncertain, and never claim a path is clear or safe.
   The response is sanitized by `SceneSafetySanitizer` and streamed to TTS
-  sentence by sentence. Tapping anywhere on the screen cancels an active
-  explanation. If the 2.58 GB model is not installed yet, the app says so aloud
-  and guides the user to the explicit, consented one-time setup in Settings (or
-  ADB sideloading). On low-memory devices, `MemoryGuard` and `OutOfMemoryError`
-  recovery fall back gracefully to a spoken detector summary without crashing.
+  sentence by sentence, with a 45-second timeout (`withTimeout(45_000L)`) and
+  instant tap-to-cancel (`conversation.cancelProcess()`). Each stage
+  (`ModelFilePresent`, `FrameCaptured`, `ModelLoaded (time taken)`,
+  `InferenceStarted`, `FirstToken`, `Finished`, or `Error`/`Timeout`/`ModelMissing`/`ModelLoadFailed`)
+  is logged under tag `DrishtiScene` with free memory and thermal state
+  (`PowerManager.getCurrentThermalStatus()`), announced aloud in the user's
+  language (configurable), and displayed on **Scene Explanation Debug**
+  (`SceneDebugScreen`) in Settings. If the 2.58 GB model is missing or fails to
+  load, the app says so aloud in the user's language (`hi-IN` or `en-IN`). On
+  low-memory devices, `MemoryGuard` and `OutOfMemoryError` recovery fall back
+  gracefully to a spoken detector summary without crashing.
 - **On-device text reading — "पढ़ें / Read" (Phase 3):** tap the large **पढ़ें / Read**
   button on the main screen (or tap **Voice** and say “पढ़ो” / “क्या लिखा है” /
   “read text”) to read signs, labels, or printed text using the latest analysis
@@ -257,6 +265,7 @@ app/src/main/java/org/drishtimitra/app/
     CaregiverScreen.kt         PIN-protected Caregiver Mode with FLAG_SECURE
     VoiceDebugScreen.kt        last recognized text, language, recognizer state & push-to-talk test
     FaceDebugScreen.kt         current face state machine state, last embedding similarity & DrishtiFace diagnostics
+    SceneDebugScreen.kt        stage-by-stage VLM timings, model presence, memory/thermal state & DrishtiScene diagnostics
     PermissionScreen.kt        camera permission recovery
     DebugEvaluationScreen.kt   debug-only object & face (FAR/FRR) evaluation screen
     CameraPreview.kt           CameraX preview + ImageAnalysis binding

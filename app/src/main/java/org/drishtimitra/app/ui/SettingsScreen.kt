@@ -71,7 +71,8 @@ fun SettingsScreen(
     onSetKnownPeopleThumbnails: (Boolean) -> Unit = {},
     onOpenCaregiverMode: () -> Unit = {},
     onOpenVoiceDebug: () -> Unit = {},
-    onOpenFaceDebug: () -> Unit = {}
+    onOpenFaceDebug: () -> Unit = {},
+    onOpenSceneDebug: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val language = state.language
@@ -470,6 +471,19 @@ fun SettingsScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
                 ) {
                     Text(PhraseBook.faceDebugButton.forLanguage(language))
+                }
+
+                OutlinedButton(
+                    onClick = onOpenSceneDebug,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .testTag("settings_open_scene_debug"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(2.dp, Info),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Info)
+                ) {
+                    Text(PhraseBook.sceneDebugButton.forLanguage(language))
                 }
 
                 OutlinedButton(

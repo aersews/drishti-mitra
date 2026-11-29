@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.drishtimitra.app.domain.AppLanguage
 import org.drishtimitra.app.domain.Direction
@@ -16,13 +17,16 @@ import org.drishtimitra.app.vision.LiteRtLmRunner
 import org.drishtimitra.app.vision.LiteRtSceneExplainer
 import org.drishtimitra.app.vision.MemoryGuard
 import org.drishtimitra.app.vision.SceneExplainResult
+import org.drishtimitra.app.vision.SceneModelLoadException
 import org.drishtimitra.app.vision.SceneModelStatus
 import org.drishtimitra.app.vision.SceneModelStore
 import org.drishtimitra.app.vision.ScenePromptBuilder
 import org.drishtimitra.app.vision.SceneSafetySanitizer
+import org.drishtimitra.app.vision.SceneStage
 import org.drishtimitra.app.vision.SentenceStreamBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -116,7 +120,20 @@ class SceneExplanationTest {
 
             val fakeRunner = object : LiteRtLmRunner {
                 var shouldThrowOom = false
-                override val isInitialized: Boolean = true
+                var shouldThrowLoadFailure = false
+                var delayMs = 0L
+                var cancelCalled = false
+                override var isInitialized: Boolean = false
+                override var lastModelLoadTimeMs: Long = 0L
+
+                override fun ensureModelLoaded(modelFile: File): Long {
+                    if (shouldThrowLoadFailure) {
+                        throw SceneModelLoadException("Corrupted .litertlm header")
+                    }
+                    isInitialized = true
+                    lastModelLoadTimeMs = 142L
+                    return lastModelLoadTimeMs
+                }
 
                 override suspend fun streamMultimodalPrompt(
                     modelFile: File,
@@ -127,12 +144,18 @@ class SceneExplanationTest {
                     if (shouldThrowOom) {
                         throw OutOfMemoryError("Simulated low-RAM device OOM")
                     }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                    }
                     onTokenChunk("A chair is ahead. ")
                     onTokenChunk("The path is clear to walk. ")
                     onTokenChunk("A wooden door is on the right.")
                 }
 
-                override fun cancelCurrent() = Unit
+                override fun cancelCurrent() {
+                    cancelCalled = true
+                }
+
                 override fun close() = Unit
             }
 
@@ -144,17 +167,21 @@ class SceneExplanationTest {
             val explainer = LiteRtSceneExplainer(
                 modelStore = store,
                 memoryGuard = memoryGuard,
-                runner = fakeRunner
+                runner = fakeRunner,
+                timeoutMs = 200L
             )
 
-            // 1. Model not installed yet -> returns ModelNotInstalled without crashing
+            // 1. Model not installed yet -> returns ModelNotInstalled and emits MODEL_MISSING stage
+            val missingStages = mutableListOf<SceneStage>()
             val missingResult = explainer.explainScene(
                 frameBitmap = bitmap,
                 currentDetections = listOf(sampleObject()),
                 language = AppLanguage.ENGLISH,
+                onStage = { stage, _, _ -> missingStages += stage },
                 onSentence = { _, _ -> }
             )
             assertTrue(missingResult is SceneExplainResult.ModelNotInstalled)
+            assertEquals(listOf(SceneStage.MODEL_MISSING), missingStages)
 
             // Install a dummy model file (>= 1024 bytes) into the store with SHA-256 verification
             val payload = ByteArray(2048) { (it % 251).toByte() }
@@ -179,8 +206,24 @@ class SceneExplanationTest {
             )
             assertTrue(lowMemResult is SceneExplainResult.LowMemory)
 
-            // 3. OutOfMemoryError thrown during inference -> caught and converted to LowMemory
+            // 3. Model load failure -> returns ModelLoadFailed and emits MODEL_LOAD_FAILED stage
             availableRamAllowed = true
+            fakeRunner.shouldThrowLoadFailure = true
+            val loadFailStages = mutableListOf<SceneStage>()
+            val loadFailResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onStage = { stage, _, _ -> loadFailStages += stage },
+                onSentence = { _, _ -> }
+            )
+            assertTrue(loadFailResult is SceneExplainResult.ModelLoadFailed)
+            assertTrue(loadFailStages.contains(SceneStage.MODEL_FILE_PRESENT))
+            assertTrue(loadFailStages.contains(SceneStage.FRAME_CAPTURED))
+            assertTrue(loadFailStages.contains(SceneStage.MODEL_LOAD_FAILED))
+            fakeRunner.shouldThrowLoadFailure = false
+
+            // 4. OutOfMemoryError thrown during inference -> caught and converted to LowMemory
             fakeRunner.shouldThrowOom = true
             val oomResult = explainer.explainScene(
                 frameBitmap = bitmap,
@@ -189,27 +232,81 @@ class SceneExplanationTest {
                 onSentence = { _, _ -> }
             )
             assertTrue(oomResult is SceneExplainResult.LowMemory)
-
-            // 4. Normal streaming -> sentences are streamed and unsafe sentence is sanitized
             fakeRunner.shouldThrowOom = false
+
+            // 5. Normal streaming -> all stages emitted in order and unsafe sentence is sanitized
+            fakeRunner.isInitialized = false
+            val observedStages = mutableListOf<SceneStage>()
             val streamedSentences = mutableListOf<Pair<String, Boolean>>()
             val successResult = explainer.explainScene(
                 frameBitmap = bitmap,
                 currentDetections = listOf(sampleObject()),
                 language = AppLanguage.ENGLISH,
+                onStage = { stage, _, _ -> observedStages += stage },
                 onSentence = { sentence, isFirst ->
                     streamedSentences += sentence to isFirst
                 }
             )
             assertTrue(successResult is SceneExplainResult.Success)
+            val success = successResult as SceneExplainResult.Success
+            assertEquals(142L, success.modelLoadTimeMs)
+            assertEquals(
+                listOf(
+                    SceneStage.MODEL_FILE_PRESENT,
+                    SceneStage.FRAME_CAPTURED,
+                    SceneStage.MODEL_LOADING,
+                    SceneStage.MODEL_LOADED,
+                    SceneStage.INFERENCE_STARTED,
+                    SceneStage.FIRST_TOKEN,
+                    SceneStage.FINISHED
+                ),
+                observedStages
+            )
             assertEquals(3, streamedSentences.size)
             assertEquals("A chair is ahead." to true, streamedSentences[0])
             // The unsafe "The path is clear to walk." sentence was replaced by PhraseBook.safetyShort.en
             assertEquals(PhraseBook.safetyShort.en to false, streamedSentences[1])
             assertEquals("A wooden door is on the right." to false, streamedSentences[2])
 
+            // 6. Timeout -> returns TimedOut, cancels runner, and emits TIMEOUT stage
+            fakeRunner.delayMs = 600L
+            fakeRunner.cancelCalled = false
+            val timeoutStages = mutableListOf<SceneStage>()
+            val timeoutResult = explainer.explainScene(
+                frameBitmap = bitmap,
+                currentDetections = listOf(sampleObject()),
+                language = AppLanguage.ENGLISH,
+                onStage = { stage, _, _ -> timeoutStages += stage },
+                onSentence = { _, _ -> }
+            )
+            assertTrue(timeoutResult is SceneExplainResult.TimedOut)
+            assertTrue(fakeRunner.cancelCalled)
+            assertTrue(timeoutStages.contains(SceneStage.TIMEOUT))
+
             explainer.close()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun sceneModelStoreSearchesBothExternalAndInternalFallbackDirectories() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val primaryDir = File(context.cacheDir, "scene_primary_${System.nanoTime()}").apply { mkdirs() }
+        val fallbackDir = File(context.cacheDir, "scene_fallback_${System.nanoTime()}").apply { mkdirs() }
+        val store = SceneModelStore(modelsDir = primaryDir, fallbackModelsDir = fallbackDir)
+
+        assertFalse(store.isModelInstalled())
+
+        // Sideload a .litertlm file into the fallback directory (simulating adb push to files/models)
+        val fallbackModel = File(fallbackDir, SceneModelStore.PRIMARY_MODEL_FILENAME)
+        fallbackModel.writeBytes(ByteArray(2048) { 0x42 })
+
+        assertTrue(store.isModelInstalled())
+        val resolved = store.resolveInstalledModelFile()
+        assertNotNull(resolved)
+        assertEquals(fallbackModel.absolutePath, resolved?.absolutePath)
+
+        primaryDir.deleteRecursively()
+        fallbackDir.deleteRecursively()
     }
 }

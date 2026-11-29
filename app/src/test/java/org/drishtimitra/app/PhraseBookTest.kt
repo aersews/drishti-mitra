@@ -203,7 +203,29 @@ class PhraseBookTest {
             PhraseBook.faceDebugButton.hi,
             PhraseBook.faceDebugButton.en,
             PhraseBook.faceDebugTitle.hi,
-            PhraseBook.faceDebugTitle.en
+            PhraseBook.faceDebugTitle.en,
+            PhraseBook.sceneStageModelPresent(2580L).hi,
+            PhraseBook.sceneStageModelPresent(2580L).en,
+            PhraseBook.sceneStageModelLoaded(420L).hi,
+            PhraseBook.sceneStageModelLoaded(420L).en,
+            PhraseBook.sceneStageModelLoadFailed("file error").hi,
+            PhraseBook.sceneStageModelLoadFailed("file error").en,
+            PhraseBook.sceneStageFrameCaptured.hi,
+            PhraseBook.sceneStageFrameCaptured.en,
+            PhraseBook.sceneStageInferenceStarted.hi,
+            PhraseBook.sceneStageInferenceStarted.en,
+            PhraseBook.sceneStageFirstToken(850L).hi,
+            PhraseBook.sceneStageFirstToken(850L).en,
+            PhraseBook.sceneStageFinished.hi,
+            PhraseBook.sceneStageFinished.en,
+            PhraseBook.sceneStageTimeout(45L).hi,
+            PhraseBook.sceneStageTimeout(45L).en,
+            PhraseBook.sceneStageError("timeout").hi,
+            PhraseBook.sceneStageError("timeout").en,
+            PhraseBook.sceneDebugButton.hi,
+            PhraseBook.sceneDebugButton.en,
+            PhraseBook.sceneDebugTitle.hi,
+            PhraseBook.sceneDebugTitle.en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {

@@ -291,6 +291,78 @@ object PhraseBook {
         en = "Long-press anywhere on screen for detailed scene explanation"
     )
 
+    // Scene explanation diagnostic stage spoken messages (Hindi + English)
+    fun sceneStageModelPresent(sizeMb: Long): SpokenText = SpokenText(
+        hi = "मॉडल फ़ाइल मौजूद है, $sizeMb मेगाबाइट।",
+        en = "Model file present, $sizeMb megabytes."
+    )
+
+    fun sceneStageModelLoaded(loadTimeMs: Long): SpokenText = SpokenText(
+        hi = "मॉडल $loadTimeMs मिलीसेकंड में लोड हुआ।",
+        en = "Model loaded in $loadTimeMs milliseconds."
+    )
+
+    fun sceneStageModelLoadFailed(reason: String): SpokenText = SpokenText(
+        hi = if (reason.isBlank()) {
+            "दृश्य मॉडल लोड नहीं हो सका। फ़ाइल या मेमोरी जाँचें।"
+        } else {
+            "दृश्य मॉडल लोड नहीं हो सका। $reason"
+        },
+        en = if (reason.isBlank()) {
+            "Scene model failed to load. Check the model file or device memory."
+        } else {
+            "Scene model failed to load. $reason"
+        }
+    )
+
+    val sceneStageFrameCaptured = SpokenText(
+        hi = "फ़्रेम लिया गया।",
+        en = "Frame captured."
+    )
+
+    val sceneStageInferenceStarted = SpokenText(
+        hi = "मॉडल विश्लेषण शुरू हुआ।",
+        en = "Inference started."
+    )
+
+    fun sceneStageFirstToken(ttftMs: Long): SpokenText = SpokenText(
+        hi = "पहला टोकन $ttftMs मिलीसेकंड में मिला।",
+        en = "First token in $ttftMs milliseconds."
+    )
+
+    val sceneStageFinished = SpokenText(
+        hi = "दृश्य विवरण पूरा हुआ।",
+        en = "Scene explanation finished."
+    )
+
+    fun sceneStageTimeout(timeoutSec: Long): SpokenText = SpokenText(
+        hi = "$timeoutSec सेकंड में दृश्य विवरण का समय समाप्त हुआ।",
+        en = "Scene explanation timed out after $timeoutSec seconds."
+    )
+
+    fun sceneStageError(reason: String): SpokenText = SpokenText(
+        hi = if (reason.isBlank()) {
+            "दृश्य विवरण में त्रुटि आई।"
+        } else {
+            "दृश्य विवरण में त्रुटि: $reason"
+        },
+        en = if (reason.isBlank()) {
+            "Scene explanation encountered an error."
+        } else {
+            "Scene explanation error: $reason"
+        }
+    )
+
+    val sceneDebugButton = SpokenText(
+        hi = "दृश्य डीबग (Scene VLM Debug)",
+        en = "Scene Explanation Debug"
+    )
+
+    val sceneDebugTitle = SpokenText(
+        hi = "दृश्य विवरण डीबग",
+        en = "Scene Explanation Debug"
+    )
+
     val sceneModelSectionTitle = SpokenText(
         hi = "दृश्य विवरण मॉडल (Gemma 4 E2B)",
         en = "Scene explanation model (Gemma 4 E2B)"
