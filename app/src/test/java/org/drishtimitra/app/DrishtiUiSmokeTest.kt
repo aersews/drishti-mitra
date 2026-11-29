@@ -6,7 +6,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.drishtimitra.app.domain.AppLanguage
+import org.drishtimitra.app.domain.ObjectKind
 import org.drishtimitra.app.domain.SpeechSpeed
+import org.drishtimitra.app.ui.DebugEvaluationScreen
 import org.drishtimitra.app.ui.DrishtiUiState
 import org.drishtimitra.app.ui.MainScreen
 import org.drishtimitra.app.ui.OnboardingScreen
@@ -14,6 +16,8 @@ import org.drishtimitra.app.ui.Screen
 import org.drishtimitra.app.ui.SettingsScreen
 import org.drishtimitra.app.ui.theme.DrishtiTheme
 import org.drishtimitra.app.vision.CameraAnalyzer
+import org.drishtimitra.app.vision.ClassEvaluationMetrics
+import org.drishtimitra.app.vision.EvaluationReport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,7 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+@Config(sdk = [36], qualifiers = "w411dp-h891dp")
 class DrishtiUiSmokeTest {
 
     @get:Rule
@@ -121,5 +125,45 @@ class DrishtiUiSmokeTest {
         compose.onNodeWithTag("settings_speed_slow").performScrollTo().performClick()
         assertEquals(SpeechSpeed.SLOW, speed)
     }
-}
 
+    @Test
+    fun debugEvaluationScreenDisplaysMeasuredMetricsAndTriggerButton() {
+        var runClicked = false
+        val report = EvaluationReport(
+            modelId = "efficientdet_lite2_int8",
+            modelDescription = "EfficientDet-Lite2 int8 · COCO · 7.5 MB",
+            datasetPath = "/data/user/0/org.drishtimitra.app/files/eval_dataset",
+            evaluatedImages = 2,
+            skippedImages = 0,
+            averageLatencyMs = 34.5,
+            minLatencyMs = 31L,
+            maxLatencyMs = 38L,
+            perClass = mapOf(
+                ObjectKind.CHAIR to ClassEvaluationMetrics(
+                    kind = ObjectKind.CHAIR,
+                    truePositives = 2,
+                    falsePositives = 0,
+                    falseNegatives = 0
+                )
+            )
+        )
+        compose.setContent {
+            DrishtiTheme {
+                DebugEvaluationScreen(
+                    language = AppLanguage.ENGLISH,
+                    folderPath = report.datasetPath,
+                    isRunning = false,
+                    progressText = "",
+                    report = report,
+                    onRunEvaluation = { runClicked = true },
+                    onBack = {}
+                )
+            }
+        }
+        compose.onNodeWithTag("debug_evaluation_screen").assertIsDisplayed()
+        compose.onNodeWithTag("debug_eval_run_button").performClick()
+        assertTrue(runClicked)
+        compose.onNodeWithTag("debug_eval_latency_summary").assertIsDisplayed()
+        compose.onNodeWithTag("debug_eval_class_chair").assertIsDisplayed()
+    }
+}

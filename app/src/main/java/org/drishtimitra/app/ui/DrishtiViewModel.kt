@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.drishtimitra.app.BuildConfig
 import org.drishtimitra.app.domain.AlertTracker
 import org.drishtimitra.app.domain.AppLanguage
 import org.drishtimitra.app.domain.DistanceBand
@@ -23,12 +24,20 @@ import org.drishtimitra.app.domain.SpeechSpeed
 import org.drishtimitra.app.domain.SpokenText
 import org.drishtimitra.app.speech.SpeechController
 import org.drishtimitra.app.vision.CameraAnalyzer
-import org.drishtimitra.app.vision.ObjectDetectorEngine
+import org.drishtimitra.app.vision.Detector
+import org.drishtimitra.app.vision.DetectorConfig
+import org.drishtimitra.app.vision.DetectorEvaluator
+import org.drishtimitra.app.vision.DetectorFactory
+import org.drishtimitra.app.vision.EvaluationReport
+import org.drishtimitra.app.vision.FrameSource
+import java.io.File
+import kotlin.math.roundToLong
 
 enum class Screen {
     ONBOARDING,
     MAIN,
-    SETTINGS
+    SETTINGS,
+    DEBUG_EVAL
 }
 
 data class DrishtiUiState(
@@ -49,7 +58,11 @@ data class DrishtiUiState(
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val lastMessage: String = "",
-    val lastLatencyMs: Long = 0L
+    val lastLatencyMs: Long = 0L,
+    val debugEvalFolderPath: String = "",
+    val debugEvalRunning: Boolean = false,
+    val debugEvalProgress: String = "",
+    val debugEvalReport: EvaluationReport? = null
 )
 
 class DrishtiViewModel(application: Application) : AndroidViewModel(application) {
@@ -61,13 +74,18 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_SPEED = "speed"
         private const val KEY_AUTO_ALERTS = "auto_alerts"
         private const val KEY_VIBRATION = "vibration"
+        const val DEFAULT_EVAL_DIR_NAME = "eval_dataset"
     }
 
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val tracker = AlertTracker()
+    private val evaluator = DetectorEvaluator()
 
     @Volatile
-    private var detector: ObjectDetectorEngine? = null
+    private var detectorConfig: DetectorConfig = DetectorConfig()
+
+    @Volatile
+    private var detector: Detector? = null
 
     val cameraAnalyzer = CameraAnalyzer(
         engineProvider = { detector },
@@ -159,7 +177,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val engine = ObjectDetectorEngine(getApplication())
+                val engine = DetectorFactory.create(getApplication(), detectorConfig)
                 detector = engine
                 withContext(Dispatchers.Main) {
                     _uiState.update { it.copy(modelReady = true, modelError = null) }
@@ -380,6 +398,83 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(screen = Screen.MAIN) }
     }
 
+    fun setFrameSource(source: FrameSource) {
+        cameraAnalyzer.bindFrameSource(source)
+    }
+
+    fun defaultEvalDirectory(): File {
+        val app = getApplication<Application>()
+        return app.getExternalFilesDir(DEFAULT_EVAL_DIR_NAME)
+            ?: File(app.filesDir, DEFAULT_EVAL_DIR_NAME)
+    }
+
+    fun openDebugEvaluation(customFolderPath: String? = null) {
+        if (!BuildConfig.DEBUG) return
+        tracker.clear()
+        val path = customFolderPath?.takeIf { it.isNotBlank() }
+            ?: defaultEvalDirectory().absolutePath
+        _uiState.update {
+            it.copy(
+                screen = Screen.DEBUG_EVAL,
+                cameraReady = false,
+                debugEvalFolderPath = path
+            )
+        }
+    }
+
+    fun closeDebugEvaluation() {
+        _uiState.update { it.copy(screen = Screen.MAIN) }
+    }
+
+    fun runDebugEvaluation(folderOverride: File? = null) {
+        if (!BuildConfig.DEBUG) return
+        if (_uiState.value.debugEvalRunning) return
+        val activeDetector = detector
+        if (activeDetector == null) {
+            speak(PhraseBook.modelError)
+            return
+        }
+        val folder = folderOverride ?: File(
+            _uiState.value.debugEvalFolderPath.ifBlank { defaultEvalDirectory().absolutePath }
+        )
+        _uiState.update {
+            it.copy(
+                debugEvalFolderPath = folder.absolutePath,
+                debugEvalRunning = true,
+                debugEvalProgress = "",
+                debugEvalReport = null
+            )
+        }
+        speak(PhraseBook.debugEvalRunning)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = evaluator.evaluateFolder(
+                folder = folder,
+                detector = activeDetector,
+                onProgress = { done, total ->
+                    _uiState.update { state ->
+                        state.copy(debugEvalProgress = "$done / $total")
+                    }
+                }
+            )
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        debugEvalRunning = false,
+                        debugEvalProgress = "",
+                        debugEvalReport = report
+                    )
+                }
+                speak(
+                    PhraseBook.debugEvalSummary(
+                        evaluatedImages = report.evaluatedImages,
+                        avgLatencyMs = report.averageLatencyMs.roundToLong()
+                    )
+                )
+            }
+        }
+    }
+
     fun replayOnboarding() {
         tracker.clear()
         _uiState.update {
@@ -424,6 +519,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        try {
+            cameraAnalyzer.close()
+        } catch (_: Throwable) {
+        }
         try {
             detector?.close()
         } catch (_: Throwable) {

@@ -46,7 +46,19 @@ class PhraseBookTest {
             PhraseBook.safety.hi,
             PhraseBook.safety.en,
             PhraseBook.howTo.hi,
-            PhraseBook.howTo.en
+            PhraseBook.howTo.en,
+            PhraseBook.debugEvalTitle.hi,
+            PhraseBook.debugEvalTitle.en,
+            PhraseBook.debugEvalRun.hi,
+            PhraseBook.debugEvalRun.en,
+            PhraseBook.debugEvalRunning.hi,
+            PhraseBook.debugEvalRunning.en,
+            PhraseBook.debugEvalNoImages.hi,
+            PhraseBook.debugEvalNoImages.en,
+            PhraseBook.debugEvalSummary(0, 0L).hi,
+            PhraseBook.debugEvalSummary(0, 0L).en,
+            PhraseBook.debugEvalSummary(12, 38L).hi,
+            PhraseBook.debugEvalSummary(12, 38L).en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {

@@ -57,6 +57,16 @@ An automatic spoken warning requires two observations or a score of at least
 No independent mAP evaluation of this quantized model on Bihar households has
 been performed yet. The app ships no invented precision/recall figures.
 
+To run a real on-device evaluation in a debug build, use `DetectorEvaluator` (or
+launch the debug-only evaluation screen via
+`adb shell am start -n org.drishtimitra.app/.MainActivity --ez debug_eval true`)
+over a folder of labelled images placed in the app's external files directory
+(`Android/data/org.drishtimitra.app/files/eval_dataset`). The harness supports
+either an `annotations.csv` file (`filename,label,left,top,right,bottom` with
+normalized `[0,1]` coordinates matched at IoU >= 0.50) or per-class subfolders,
+and reports measured per-class precision, recall, and average latency on the
+device.
+
 Before field use, evaluate on a held-out set of real rooms with:
 
 - at least 300 images across home, classroom, corridor, and shop environments;
@@ -65,8 +75,10 @@ Before field use, evaluate on a held-out set of real rooms with:
 - partial occlusion and cluttered floors;
 - separate counts for false “very close” warnings and missed floor obstacles.
 
-The app's own unit tests cover the spatial policy, temporal filter, language
-copy, and screen flow, but not model accuracy.
+The app's own unit tests cover the spatial policy, distance estimators,
+frame source & stationary throttling, evaluation harness, temporal filter,
+language copy, model SHA-256 verification, and screen flow, but not field model
+accuracy.
 
 ## Failure modes
 

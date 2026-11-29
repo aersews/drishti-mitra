@@ -26,33 +26,12 @@ object DetectionPolicy {
         else -> Direction.RIGHT
     }
 
-    fun distanceFor(kind: ObjectKind, box: NormalizedBox): DistanceBand {
-        // Height relative to a rough 1 m size prior for this class.
-        val sizeRatio = box.height / max(0.01f, kind.nominalHeightAt1m)
-
-        // A floor object whose bottom edge is already very low in the frame is
-        // close regardless of its class-specific size prior.
-        val floorCloseness = when {
-            box.bottom >= 0.93f && box.height >= 0.32f -> 4
-            box.bottom >= 0.86f -> 3
-            box.bottom >= 0.72f -> 2
-            else -> 1
-        }
-
-        val sizeBand = when {
-            sizeRatio >= 1.15f -> 4
-            sizeRatio >= 0.70f -> 3
-            sizeRatio >= 0.36f -> 2
-            else -> 1
-        }
-
-        return when (max(sizeBand, floorCloseness)) {
-            4 -> DistanceBand.VERY_CLOSE
-            3 -> DistanceBand.CLOSE
-            2 -> DistanceBand.NEARBY
-            else -> DistanceBand.FAR
-        }
-    }
+    fun distanceFor(
+        kind: ObjectKind,
+        box: NormalizedBox,
+        distanceEstimator: DistanceEstimator = BoundingBoxDistanceEstimator,
+        depthSample: DepthSample? = null
+    ): DistanceBand = distanceEstimator.estimate(kind, box, depthSample)
 
     fun isPathObstacle(kind: ObjectKind, box: NormalizedBox): Boolean {
         if (!kind.isFloorObstacle) return false
@@ -64,7 +43,9 @@ object DetectionPolicy {
         confidence: Float,
         pixels: PixelBox,
         frameWidth: Int,
-        frameHeight: Int
+        frameHeight: Int,
+        distanceEstimator: DistanceEstimator = BoundingBoxDistanceEstimator,
+        depthSample: DepthSample? = null
     ): DetectedObject? {
         if (frameWidth <= 0 || frameHeight <= 0) return null
         if (confidence < MIN_CONFIDENCE) return null
@@ -82,7 +63,7 @@ object DetectionPolicy {
             confidence = confidence,
             box = box,
             direction = directionFor(box.centerX),
-            distance = distanceFor(kind, box),
+            distance = distanceFor(kind, box, distanceEstimator, depthSample),
             isPathObstacle = isPathObstacle(kind, box)
         )
     }

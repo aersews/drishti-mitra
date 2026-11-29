@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.drishtimitra.app.ui.DebugEvaluationScreen
 import org.drishtimitra.app.ui.DrishtiViewModel
 import org.drishtimitra.app.ui.MainScreen
 import org.drishtimitra.app.ui.OnboardingScreen
@@ -46,16 +47,26 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
+        val launchDebugEval = BuildConfig.DEBUG &&
+            intent?.getBooleanExtra("debug_eval", false) == true
+        val evalDirExtra = if (BuildConfig.DEBUG) intent?.getStringExtra("eval_dir") else null
         setContent {
             DrishtiTheme {
-                DrishtiApp()
+                DrishtiApp(
+                    launchDebugEval = launchDebugEval,
+                    debugEvalDir = evalDirExtra
+                )
             }
         }
     }
 }
 
 @Composable
-fun DrishtiApp(viewModel: DrishtiViewModel = viewModel()) {
+fun DrishtiApp(
+    viewModel: DrishtiViewModel = viewModel(),
+    launchDebugEval: Boolean = false,
+    debugEvalDir: String? = null
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -121,6 +132,9 @@ fun DrishtiApp(viewModel: DrishtiViewModel = viewModel()) {
 
     LaunchedEffect(Unit) {
         viewModel.setCameraPermission(hasCamera)
+        if (launchDebugEval && BuildConfig.DEBUG) {
+            viewModel.openDebugEvaluation(debugEvalDir)
+        }
     }
 
     LaunchedEffect(state.screen) {
@@ -180,6 +194,16 @@ fun DrishtiApp(viewModel: DrishtiViewModel = viewModel()) {
             onReplayTutorial = viewModel::replayOnboarding,
             onOpenPhoneSettings = { openAppSettings(context, context.packageName) },
             onOpenSpeechSettings = { openSpeechSettings(context) }
+        )
+
+        Screen.DEBUG_EVAL -> DebugEvaluationScreen(
+            language = state.spokenLanguage,
+            folderPath = state.debugEvalFolderPath,
+            isRunning = state.debugEvalRunning,
+            progressText = state.debugEvalProgress,
+            report = state.debugEvalReport,
+            onRunEvaluation = { viewModel.runDebugEvaluation() },
+            onBack = viewModel::closeDebugEvaluation
         )
     }
 }

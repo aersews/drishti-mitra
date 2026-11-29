@@ -7,44 +7,54 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetectorResult
+import org.drishtimitra.app.domain.DepthSample
 import org.drishtimitra.app.domain.DetectedObject
 import org.drishtimitra.app.domain.DetectionPolicy
 import org.drishtimitra.app.domain.ObjectKind
 import org.drishtimitra.app.domain.PixelBox
 
 /**
- * Thin wrapper around the official MediaPipe Object Detector task.
+ * Default [Detector] implementation wrapping the official MediaPipe Object
+ * Detector task.
  *
  * Model: EfficientDet-Lite2 (int8, COCO), 7.5 MB.
  * It runs fully on the phone and needs no network, Play Services, or accounts.
  */
-class ObjectDetectorEngine(context: Context) : AutoCloseable {
+class ObjectDetectorEngine(
+    context: Context,
+    private val config: DetectorConfig = DetectorConfig()
+) : Detector {
 
     companion object {
+        const val MODEL_ID = "efficientdet_lite2_int8"
         const val MODEL_ASSET = "efficientdet_lite2_int8.tflite"
         const val MODEL_DESCRIPTION = "EfficientDet-Lite2 int8 · COCO · 7.5 MB"
-        private const val SCORE_THRESHOLD = 0.35f
-        private const val MAX_RESULTS = 20
+        const val DEFAULT_SCORE_THRESHOLD = 0.35f
+        const val DEFAULT_MAX_RESULTS = 20
     }
+
+    override val modelId: String = config.modelId
+    override val modelDescription: String = config.modelDescription
+    override val assetPath: String = config.assetPath
 
     private val detector: ObjectDetector
 
     init {
         val baseOptions = BaseOptions.builder()
-            .setModelAssetPath(MODEL_ASSET)
+            .setModelAssetPath(config.assetPath)
             .build()
 
         val options = ObjectDetector.ObjectDetectorOptions.builder()
             .setBaseOptions(baseOptions)
             .setRunningMode(RunningMode.IMAGE)
-            .setScoreThreshold(SCORE_THRESHOLD)
-            .setMaxResults(MAX_RESULTS)
+            .setScoreThreshold(config.scoreThreshold)
+            .setMaxResults(config.maxResults)
             .build()
 
         detector = try {
             ObjectDetector.createFromOptions(context.applicationContext, options)
         } catch (t: Throwable) {
-            throw IllegalStateException("Could not load $MODEL_ASSET", t)
+            throw IllegalStateException("Could not load ${config.assetPath}", t)
         }
     }
 
@@ -53,7 +63,14 @@ class ObjectDetectorEngine(context: Context) : AutoCloseable {
      * thread. Returns only the small indoor vocabulary the app speaks.
      */
     @Synchronized
-    fun detect(bitmap: Bitmap): List<DetectedObject> {
+    override fun detect(bitmap: Bitmap): List<DetectedObject> =
+        detectInternal(bitmap, depthSample = null)
+
+    @Synchronized
+    override fun detect(frame: VisionFrame): List<DetectedObject> =
+        detectInternal(frame.bitmap, depthSample = frame.depthSample)
+
+    private fun detectInternal(bitmap: Bitmap, depthSample: DepthSample?): List<DetectedObject> {
         if (bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
         val image = BitmapImageBuilder(bitmap).build()
         return try {
@@ -70,7 +87,9 @@ class ObjectDetectorEngine(context: Context) : AutoCloseable {
                     confidence = category.score(),
                     pixels = PixelBox(box.left, box.top, box.right, box.bottom),
                     frameWidth = bitmap.width,
-                    frameHeight = bitmap.height
+                    frameHeight = bitmap.height,
+                    distanceEstimator = config.distanceEstimator,
+                    depthSample = depthSample
                 )
             }
         } finally {

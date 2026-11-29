@@ -9,17 +9,29 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.security.MessageDigest
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [36])
 class ModelAssetTest {
 
+    companion object {
+        const val EXPECTED_SHA256 =
+            "b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896"
+        const val EXPECTED_SIZE_BYTES = 7_515_971
+    }
+
     @Test
-    fun bundledModelIsAPresentTfliteFlatbuffer() {
+    fun bundledModelIsAPresentTfliteFlatbufferWithVerifiedSha256() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bytes = context.assets.open(ObjectDetectorEngine.MODEL_ASSET).use { it.readBytes() }
         assertTrue("model is too small", bytes.size > 5_000_000)
+        assertEquals(EXPECTED_SIZE_BYTES, bytes.size)
         assertEquals("TFL3", String(bytes, 4, 4, Charsets.US_ASCII))
+
+        val sha256 = MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(EXPECTED_SHA256, sha256)
     }
 }
-

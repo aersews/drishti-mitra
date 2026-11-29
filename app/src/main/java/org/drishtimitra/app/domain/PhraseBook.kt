@@ -143,6 +143,25 @@ object PhraseBook {
     val offline = SpokenText("ऑफ़लाइन", "Offline")
     val detected = SpokenText("पहचाना", "Detected")
 
+    // Debug-only evaluation harness labels (Hindi + English, never shown in release builds).
+    val debugEvalTitle = SpokenText("डिबग मूल्यांकन", "Debug evaluation")
+    val debugEvalRun = SpokenText("मूल्यांकन चलाएँ", "Run evaluation")
+    val debugEvalRunning = SpokenText("मूल्यांकन चल रहा है...", "Running evaluation...")
+    val debugEvalNoImages = SpokenText(
+        "फ़ोल्डर में कोई लेबल वाली तस्वीर नहीं मिली। कोई कृत्रिम संख्या नहीं दिखाई गई है।",
+        "No labelled images found in folder. No synthetic numbers are shown."
+    )
+
+    fun debugEvalSummary(evaluatedImages: Int, avgLatencyMs: Long): SpokenText =
+        if (evaluatedImages <= 0) {
+            debugEvalNoImages
+        } else {
+            SpokenText(
+                hi = "मूल्यांकन पूरा हुआ। $evaluatedImages तस्वीरें जाँची गईं। औसत समय $avgLatencyMs मिलीसेकंड।",
+                en = "Evaluation complete. $evaluatedImages images evaluated. Average latency $avgLatencyMs milliseconds."
+            )
+        }
+
     fun describe(objects: List<TrackedObject>): SpokenText {
         val visible = objects
             .filter { it.confidence >= DetectionPolicy.MIN_CONFIDENCE }

@@ -1,14 +1,17 @@
 # Drishti Mitra Privacy Notice
 
-Last updated: 27 October 2026
+Last updated: 28 November 2026
 
 Drishti Mitra is designed to work without collecting personal data.
 
 ## What the app uses
 
-- **Camera.** Camera frames are analysed on the phone to find nearby objects.
-  Frames are held in memory, converted for the on-device model, and released. No
-  photo or video is saved by Drishti Mitra.
+- **Camera.** Camera frames are delivered through the local `FrameSource`
+  pipeline and analysed on the phone to find nearby objects. Frames are held in
+  memory, converted for the on-device model, and released. No photo or video is
+  saved by Drishti Mitra. (A stub `RemoteCameraFrameSource` exists in code for
+  future wearable camera research, but it opens no network or Bluetooth
+  connections and requests no permissions.)
 - **Microphone.** The microphone is used only after the user taps **Voice**. The
   app does not save audio. Android's speech-recognition service processes the
   short request; it is a separate system service.

@@ -1,63 +1,72 @@
 package org.drishtimitra.app.vision
 
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import org.drishtimitra.app.domain.FrameResult
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
- * CameraX analyzer. It keeps only the newest frame, rotates it to the display
- * orientation, runs the detector, and hands normalized results to the app.
+ * Vision pipeline consumer that receives [VisionFrame]s exclusively from a
+ * [FrameSource], runs the active [Detector], and emits normalized [FrameResult]s.
  *
- * The analyzer is intentionally throttled. For a walking aid, 4-6 fresh
- * results per second with low latency is more useful than a 20 FPS queue that
- * lags behind the user.
+ * By default it uses [PhoneCameraFrameSource] (which implements CameraX
+ * [ImageAnalysis.Analyzer] with stationary-aware FPS throttling), and can also
+ * be attached to any alternative [FrameSource] (such as [RemoteCameraFrameSource]).
  */
 class CameraAnalyzer(
-    private val engineProvider: () -> ObjectDetectorEngine?,
+    private val engineProvider: () -> Detector?,
     private val onResult: (FrameResult) -> Unit,
-    private val onError: (Throwable) -> Unit
-) : ImageAnalysis.Analyzer {
+    private val onError: (Throwable) -> Unit,
+    val phoneFrameSource: PhoneCameraFrameSource = PhoneCameraFrameSource(),
+    private val clockNs: () -> Long = { SystemClock.elapsedRealtimeNanos() }
+) : ImageAnalysis.Analyzer, AutoCloseable {
 
     companion object {
         private const val TAG = "DrishtiCamera"
-        private const val MIN_INTERVAL_MS = 180L
         private const val ERROR_REPORT_INTERVAL_MS = 5_000L
     }
 
-    private val busy = AtomicBoolean(false)
-    private var lastDispatchMs = 0L
+    @Volatile
+    var activeFrameSource: FrameSource = phoneFrameSource
+        private set
+
     private var lastFrameAtNs = 0L
     private var smoothedFps = 0f
     private var lastErrorAtMs = 0L
 
+    init {
+        bindFrameSource(phoneFrameSource)
+    }
+
+    /**
+     * Switches the active [FrameSource] (for example, between [PhoneCameraFrameSource]
+     * and [RemoteCameraFrameSource]) so all vision processing consumes frames
+     * solely through the [FrameSource] contract.
+     */
+    @Synchronized
+    fun bindFrameSource(source: FrameSource) {
+        if (activeFrameSource !== source) {
+            activeFrameSource.setFrameConsumer(null)
+            activeFrameSource.setErrorListener(null)
+        }
+        activeFrameSource = source
+        source.setFrameConsumer(::consumeVisionFrame)
+        source.setErrorListener(::reportError)
+    }
+
     override fun analyze(image: ImageProxy) {
-        val nowMs = SystemClock.elapsedRealtime()
-        if (nowMs - lastDispatchMs < MIN_INTERVAL_MS) {
-            image.close()
-            return
-        }
-        if (!busy.compareAndSet(false, true)) {
-            image.close()
-            return
-        }
-        lastDispatchMs = nowMs
-        val startNs = SystemClock.elapsedRealtimeNanos()
-        var source: Bitmap? = null
-        var oriented: Bitmap? = null
+        phoneFrameSource.analyze(image)
+    }
 
+    internal fun consumeVisionFrame(frame: VisionFrame) {
+        val engine = engineProvider() ?: return
+        val startNs = frame.timestampNs
         try {
-            val engine = engineProvider() ?: return
-            source = image.toBitmap()
-            oriented = rotateToDisplay(source, image.imageInfo.rotationDegrees)
-
-            val detections = engine.detect(oriented)
-            val latencyMs = max(1L, (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L)
+            val detections = engine.detect(frame)
+            val endNs = clockNs()
+            val latencyMs = max(1L, (endNs - startNs) / 1_000_000L)
 
             if (lastFrameAtNs != 0L) {
                 val deltaSec = (startNs - lastFrameAtNs) / 1_000_000_000f
@@ -70,22 +79,21 @@ class CameraAnalyzer(
 
             onResult(FrameResult(detections, latencyMs, smoothedFps))
         } catch (t: Throwable) {
-            if (nowMs - lastErrorAtMs >= ERROR_REPORT_INTERVAL_MS) {
-                lastErrorAtMs = nowMs
-                Log.w(TAG, "Frame analysis failed", t)
-                onError(t)
-            }
-        } finally {
-            if (oriented != null && oriented !== source) oriented.recycle()
-            source?.recycle()
-            image.close()
-            busy.set(false)
+            reportError(t, frame.timestampMs)
         }
     }
 
-    private fun rotateToDisplay(source: Bitmap, degrees: Int): Bitmap {
-        if (degrees == 0) return source
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    private fun reportError(t: Throwable, nowMs: Long = SystemClock.elapsedRealtime()) {
+        if (nowMs - lastErrorAtMs >= ERROR_REPORT_INTERVAL_MS) {
+            lastErrorAtMs = nowMs
+            Log.w(TAG, "Frame analysis failed", t)
+            onError(t)
+        }
+    }
+
+    override fun close() {
+        activeFrameSource.setFrameConsumer(null)
+        activeFrameSource.setErrorListener(null)
+        phoneFrameSource.close()
     }
 }

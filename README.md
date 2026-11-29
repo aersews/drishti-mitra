@@ -21,9 +21,22 @@ app can honestly measure.
 - **Real on-device inference:** MediaPipe Tasks Vision on CPU. No network, Play
   Services, accounts, or cloud calls. Its arm64 native library is 16 KB page-size
   aligned, so it is compatible with newer Android devices.
-- **Camera pipeline:** CameraX `ImageAnalysis` with
-  `STRATEGY_KEEP_ONLY_LATEST`, 4:3 analysis, display-rotation handling, and
-  roughly 5–6 fresh results per second.
+- **Camera & FrameSource pipeline:** all vision code consumes frames exclusively
+  through a `FrameSource` interface (`PhoneCameraFrameSource` backed by CameraX
+  `ImageAnalysis` with `STRATEGY_KEEP_ONLY_LATEST`, 4:3 analysis, and
+  display-rotation handling, plus a stub `RemoteCameraFrameSource` for a future
+  Wi-Fi/BLE spectacle camera). When the phone is moving, analysis runs at roughly
+  5–6 fresh results per second (`180 ms` interval); when `StationaryFrameMonitor`
+  detects a stationary scene, it relaxes to ~2.2 FPS (`450 ms` interval) to save
+  battery and thermal headroom.
+- **Swappable Detector abstraction:** object detection sits behind a `Detector`
+  interface and `DetectorFactory`/`DetectorConfig`, with `ObjectDetectorEngine`
+  (EfficientDet-Lite2 int8) as the default implementation.
+- **Debug-only evaluation harness:** `DetectorEvaluator` and the debug-only
+  `DebugEvaluationScreen` run the active `Detector` over a local folder of
+  labelled images (`annotations.csv` or per-class subfolders) and report real
+  measured per-class precision, recall, and average inference latency on the
+  current device—with zero synthetic numbers.
 - **Short temporal filter:** an object must be seen twice or arrive with high
   confidence before it can trigger an automatic warning.
 - **Anti-chatter policy:** a static object is announced once. It is announced
@@ -103,10 +116,16 @@ The app reports coarse bands, not metres:
 - **थोड़ी दूर / a little far**
 - **दूर / far**
 
-Distance is inferred from bounding-box height relative to a class-specific size
-prior, plus how low the box sits in the frame. It is a monocular approximation.
-Partial occlusion and unusual camera angles can move an object by one band.
-This is why the app says “close”, not “1.0 metre”.
+Distance estimation is abstracted behind `DistanceEstimator`:
+- `BoundingBoxDistanceEstimator` (default): infers coarse distance from
+  bounding-box height relative to a class-specific size prior, plus how low the
+  box sits in the frame. It is a monocular approximation. Partial occlusion and
+  unusual camera angles can move an object by one band. This is why the app says
+  “close”, not “1.0 metre”.
+- `ArCoreDepthDistanceEstimator` (seam for depth-capable devices): accepts an
+  optional `DepthSample` when depth hardware/ARCore Depth is active and maps it
+  to the same four coarse spoken bands, falling back to
+  `BoundingBoxDistanceEstimator` whenever depth is unavailable or low-confidence.
 
 Direction is the object's horizontal position in the camera frame:
 left / ahead / right. It is relative to the phone, not a compass bearing.
@@ -140,16 +159,21 @@ app/src/main/java/org/drishtimitra/app/
     MainScreen.kt              camera preview + one primary action
     SettingsScreen.kt          language, speed, alerts, safety, about
     PermissionScreen.kt        camera permission recovery
+    DebugEvaluationScreen.kt   debug-only on-device dataset evaluation screen
     CameraPreview.kt           CameraX preview + ImageAnalysis binding
     Common.kt                  shared accessible components
   domain/
     DrishtiModels.kt           vocabulary, spatial bands, spoken-text model
+    DistanceEstimator.kt       DistanceEstimator + bounding-box & ARCore Depth seam
     DetectionPolicy.kt         box -> direction/distance/path decision
     AlertTracker.kt            temporal confirmation + anti-chatter
     PhraseBook.kt              all Hindi/English copy
   vision/
-    ObjectDetectorEngine.kt    MediaPipe Object Detector wrapper
-    CameraAnalyzer.kt          frame rotation + throttled inference
+    FrameSource.kt             FrameSource + PhoneCamera & RemoteCamera stub
+    Detector.kt                Detector interface, DetectorConfig, DetectorFactory
+    ObjectDetectorEngine.kt    MediaPipe EfficientDet-Lite2 Detector implementation
+    DetectorEvaluator.kt       labelled-folder precision/recall & latency harness
+    CameraAnalyzer.kt          FrameSource consumer + detector runner
   speech/
     SpeechController.kt        TTS, audio focus, offline-preferred STT
 ```

@@ -18,6 +18,24 @@ android {
     vectorDrawables { useSupportLibrary = true }
   }
 
+  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
+  // and updating Android apps in AI Studio.
+  signingConfigs {
+    create("release") {
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      storeFile = file(keystorePath)
+      storePassword = System.getenv("STORE_PASSWORD")
+      keyAlias = "upload"
+      keyPassword = System.getenv("KEY_PASSWORD")
+    }
+    create("debugConfig") {
+      storeFile = file("${rootDir}/debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = false
@@ -26,6 +44,10 @@ android {
         getDefaultProguardFile("proguard-android-optimize.txt"),
         "proguard-rules.pro"
       )
+      signingConfig = signingConfigs.getByName("release")
+    }
+    debug {
+      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
 
@@ -58,12 +80,20 @@ android {
 }
 
 // Robolectric writes its download lock and Android runtime jars under user.home.
-// Keep that inside the build directory so CI and sandboxed builds are reproducible.
+// Keep that inside the build directory so CI and sandboxed builds are reproducible,
+// and use the container's pre-cached android-all jar when available offline.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   systemProperty(
     "user.home",
     layout.buildDirectory.dir("test-home").get().asFile.absolutePath
   )
+  val preCachedRobolectricDir = file(
+    "/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+  )
+  if (preCachedRobolectricDir.isDirectory) {
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", preCachedRobolectricDir.absolutePath)
+  }
 }
 
 dependencies {
