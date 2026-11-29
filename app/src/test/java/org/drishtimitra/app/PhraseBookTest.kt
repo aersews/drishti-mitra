@@ -96,7 +96,25 @@ class PhraseBookTest {
             PhraseBook.sceneModelNotInstalledLabel.hi,
             PhraseBook.sceneModelNotInstalledLabel.en,
             PhraseBook.sceneModelImportFailed.hi,
-            PhraseBook.sceneModelImportFailed.en
+            PhraseBook.sceneModelImportFailed.en,
+            PhraseBook.readTextButton.hi,
+            PhraseBook.readTextButton.en,
+            PhraseBook.readTextNoText.hi,
+            PhraseBook.readTextNoText.en,
+            PhraseBook.readTextBlurry.hi,
+            PhraseBook.readTextBlurry.en,
+            PhraseBook.readTextCutOffLeft.hi,
+            PhraseBook.readTextCutOffLeft.en,
+            PhraseBook.readTextCutOffRight.hi,
+            PhraseBook.readTextCutOffRight.en,
+            PhraseBook.readTextCutOffTop.hi,
+            PhraseBook.readTextCutOffTop.en,
+            PhraseBook.readTextCutOffBottom.hi,
+            PhraseBook.readTextCutOffBottom.en,
+            PhraseBook.readTextCutOffMultiple.hi,
+            PhraseBook.readTextCutOffMultiple.en,
+            PhraseBook.readTextError.hi,
+            PhraseBook.readTextError.en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {
@@ -156,5 +174,12 @@ class PhraseBookTest {
         assertTrue(PhraseBook.isDescribeCommand("what is around me"))
         assertTrue(PhraseBook.isDescribeCommand("aas paas kya hai"))
         assertFalse(PhraseBook.isDescribeCommand("hello"))
+
+        assertTrue(PhraseBook.isReadTextCommand("पढ़ो"))
+        assertTrue(PhraseBook.isReadTextCommand("सामने क्या लिखा है पढ़िए"))
+        assertTrue(PhraseBook.isReadTextCommand("padho"))
+        assertTrue(PhraseBook.isReadTextCommand("read text"))
+        assertTrue(PhraseBook.isReadTextCommand("what does it say"))
+        assertFalse(PhraseBook.isReadTextCommand("hello"))
     }
 }

@@ -33,9 +33,12 @@ import org.drishtimitra.app.vision.DetectorFactory
 import org.drishtimitra.app.vision.EvaluationReport
 import org.drishtimitra.app.vision.FrameSource
 import org.drishtimitra.app.vision.LiteRtSceneExplainer
+import org.drishtimitra.app.vision.MlKitTextReader
 import org.drishtimitra.app.vision.SceneExplainResult
 import org.drishtimitra.app.vision.SceneExplainer
 import org.drishtimitra.app.vision.SceneModelStore
+import org.drishtimitra.app.vision.TextReadResult
+import org.drishtimitra.app.vision.TextReader
 import java.io.File
 import kotlin.math.roundToLong
 
@@ -64,6 +67,7 @@ data class DrishtiUiState(
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val isExplainingScene: Boolean = false,
+    val isReadingText: Boolean = false,
     val sceneModelInstalled: Boolean = false,
     val sceneModelConsentGranted: Boolean = false,
     val sceneModelImporting: Boolean = false,
@@ -98,7 +102,11 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var sceneExplainer: SceneExplainer = LiteRtSceneExplainer(application, sceneModelStore)
 
+    @Volatile
+    private var textReader: TextReader = MlKitTextReader()
+
     private var sceneExplainJob: Job? = null
+    private var readTextJob: Job? = null
 
     @Volatile
     private var detectorConfig: DetectorConfig = DetectorConfig()
@@ -541,11 +549,114 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         speech.startListening(state.language)
     }
 
+    /**
+     * Phase 3: Read Text action (triggered via the large "पढ़ें / Read" button or voice command).
+     * - Takes a copied Bitmap snapshot from [CameraAnalyzer.snapshotLatestBitmap] (no second capture).
+     * - Runs bundled offline Devanagari + Latin text recognition via [TextReader].
+     * - Reads recognized lines aloud in reading order, switching TTS language per line
+     *   (Hindi for Devanagari lines, English for Latin lines) and skipping OCR noise.
+     * - Asks the user to move or steady the phone if text is cut off at the frame edges or blurry.
+     */
+    fun readText() {
+        if (_uiState.value.isExplainingScene) {
+            cancelSceneExplanation()
+        }
+        if (_uiState.value.isReadingText) return
+
+        val state = _uiState.value
+        if (!state.cameraPermission) {
+            speak(PhraseBook.cameraPermission)
+            return
+        }
+        if (state.cameraError != null) {
+            speak(PhraseBook.cameraError)
+            return
+        }
+
+        val snapshot = cameraAnalyzer.snapshotLatestBitmap()
+        if (snapshot == null) {
+            speak(PhraseBook.sceneNoFrame)
+            return
+        }
+
+        _uiState.update { it.copy(isReadingText = true) }
+        val userLanguage = state.spokenLanguage
+
+        readTextJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = textReader.readText(
+                    frameBitmap = snapshot,
+                    fallbackLanguage = userLanguage
+                )
+                withContext(Dispatchers.Main) {
+                    when (result) {
+                        is TextReadResult.Success -> {
+                            val displayLines = mutableListOf<String>()
+                            result.segments.forEachIndexed { index, segment ->
+                                displayLines += segment.text
+                                speech.speakSentence(
+                                    sentence = segment.text,
+                                    language = segment.language,
+                                    flush = index == 0
+                                )
+                            }
+                            if (result.cutOffEdges.isNotEmpty()) {
+                                val guidance = PhraseBook.readTextCutOffGuidance(result.cutOffEdges)
+                                    .forLanguage(userLanguage)
+                                displayLines += guidance
+                                speech.speakSentence(
+                                    sentence = guidance,
+                                    language = userLanguage,
+                                    flush = false
+                                )
+                            } else if (result.lowSharpnessWarning) {
+                                val blurNotice = PhraseBook.readTextBlurry.forLanguage(userLanguage)
+                                displayLines += blurNotice
+                                speech.speakSentence(
+                                    sentence = blurNotice,
+                                    language = userLanguage,
+                                    flush = false
+                                )
+                            }
+                            _uiState.update {
+                                it.copy(lastMessage = displayLines.joinToString(" "))
+                            }
+                        }
+                        is TextReadResult.BlurryFrame -> {
+                            speak(PhraseBook.readTextBlurry)
+                        }
+                        is TextReadResult.CutOffOnly -> {
+                            speak(PhraseBook.readTextCutOffGuidance(result.edges))
+                        }
+                        is TextReadResult.NoTextFound -> {
+                            speak(PhraseBook.readTextNoText)
+                        }
+                        is TextReadResult.NoFrameAvailable -> {
+                            speak(PhraseBook.sceneNoFrame)
+                        }
+                        is TextReadResult.Failure -> {
+                            speak(PhraseBook.readTextError)
+                        }
+                    }
+                }
+            } finally {
+                if (!snapshot.isRecycled) {
+                    snapshot.recycle()
+                }
+                _uiState.update { it.copy(isReadingText = false) }
+            }
+        }
+    }
+
+    fun setTextReaderForTesting(reader: TextReader) {
+        textReader = reader
+    }
+
     private fun handleTranscript(text: String) {
-        if (PhraseBook.isDescribeCommand(text)) {
-            describeAroundMe()
-        } else {
-            speak(PhraseBook.notUnderstood)
+        when {
+            PhraseBook.isReadTextCommand(text) -> readText()
+            PhraseBook.isDescribeCommand(text) -> describeAroundMe()
+            else -> speak(PhraseBook.notUnderstood)
         }
     }
 

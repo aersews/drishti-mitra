@@ -50,6 +50,18 @@ app can honestly measure.
   and guides the user to the explicit, consented one-time setup in Settings (or
   ADB sideloading). On low-memory devices, `MemoryGuard` and `OutOfMemoryError`
   recovery fall back gracefully to a spoken detector summary without crashing.
+- **On-device text reading — "पढ़ें / Read" (Phase 3):** tap the large **पढ़ें / Read**
+  button on the main screen (or tap **Voice** and say “पढ़ो” / “क्या लिखा है” /
+  “read text”) to read signs, labels, or printed text using the latest analysis
+  frame (`FrameSource.snapshotLatestBitmap()`, no second camera capture). Text
+  recognition uses Google ML Kit's bundled offline Devanagari + Latin recognizer
+  (`com.google.mlkit:text-recognition-devanagari:16.0.1`), which statically
+  bundles both `Deva_ctc` and `Latn_ctc` OCR models inside the APK. `TextReadingPolicy`
+  sorts recognized lines in natural top-to-bottom, left-to-right reading order,
+  skips low-confidence or single-symbol background noise, detects whether each
+  line is Devanagari or Latin so TTS speaks each line in the right language, and
+  checks Laplacian sharpness variance and frame-edge margins—asking the user to
+  steady or move the phone if the text is blurry or cut off at an edge.
 - **Debug-only evaluation harness:** `DetectorEvaluator` and the debug-only
   `DebugEvaluationScreen` run the active `Detector` over a local folder of
   labelled images (`annotations.csv` or per-class subfolders) and report real
@@ -63,15 +75,17 @@ app can honestly measure.
 - **Path-aware priority:** a low object whose foot point is in the central
   corridor is treated as an obstacle. Side objects are described on request but
   do not constantly interrupt.
-- **Audio-first UI for blind users:** one 96 dp primary button, two 68 dp
-  secondary buttons, large text, high contrast, live-region announcements,
-  haptics, screen-on while the camera is active, and audio focus.
+- **Audio-first UI for blind users:** one 96 dp primary button, three 68 dp
+  secondary buttons (**पढ़ें / Read**, **बोलें / Voice**, **सेटिंग्स / Settings**),
+  large text, high contrast, live-region announcements, haptics, screen-on while
+  the camera is active, and audio focus.
 - **Hindi-first + English fallback:** Hindi (`hi-IN`) is the default. If the
   phone has no Hindi TTS voice, the app automatically switches to English and
   says so in Settings.
 - **Voice command:** tap **Voice** and say “आस-पास क्या है” / “what is around
-  me”. A failed recognition does **not** silently trigger a description; the big
-  button is always available.
+  me” for nearby objects, or “पढ़ो” / “read text” to read visible text. A failed
+  recognition does **not** silently trigger a description; the big buttons are
+  always available.
 - **Privacy:** the app has no `INTERNET` permission, saves no photos or audio,
   and only records preferences (language, speed, toggles) locally.
 

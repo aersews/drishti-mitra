@@ -190,7 +190,8 @@ fun DrishtiApp(
                     onCameraError = viewModel::onCameraError,
                     onRetryCamera = viewModel::retryCamera,
                     onExplainScene = viewModel::explainScene,
-                    onCancelSceneExplanation = viewModel::cancelSceneExplanation
+                    onCancelSceneExplanation = viewModel::cancelSceneExplanation,
+                    onReadText = viewModel::readText
                 )
             }
         }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
@@ -66,7 +67,8 @@ fun MainScreen(
     onCameraError: () -> Unit,
     onRetryCamera: () -> Unit,
     onExplainScene: () -> Unit = {},
-    onCancelSceneExplanation: () -> Unit = {}
+    onCancelSceneExplanation: () -> Unit = {},
+    onReadText: () -> Unit = {}
 ) {
     val language = state.spokenLanguage
     val haptics = LocalHapticFeedback.current
@@ -257,8 +259,18 @@ fun MainScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                SecondaryActionButton(
+                    title = PhraseBook.readTextButton.forLanguage(language),
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReadText()
+                    },
+                    testTag = "read_text_button",
+                    modifier = Modifier.weight(1f)
+                )
                 SecondaryActionButton(
                     title = PhraseBook.voiceButton.forLanguage(language),
                     icon = Icons.Default.Mic,

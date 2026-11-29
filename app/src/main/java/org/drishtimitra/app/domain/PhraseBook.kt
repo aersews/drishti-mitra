@@ -258,6 +258,63 @@ object PhraseBook {
         en = "Could not install the model file."
     )
 
+    // Phase 3: On-device text reading (OCR) strings (Hindi + English).
+    val readTextButton = SpokenText(
+        hi = "पढ़ें",
+        en = "Read"
+    )
+
+    val readTextNoText = SpokenText(
+        hi = "कोई लिखावट नहीं दिखी। फ़ोन को लिखावट की तरफ़ सीधा रखें।",
+        en = "No text detected. Point the phone toward the text."
+    )
+
+    val readTextBlurry = SpokenText(
+        hi = "लिखावट धुँधली है। फ़ोन को स्थिर रखें या थोड़ा पीछे करें।",
+        en = "Text is blurry. Hold the phone steady or move it slightly back."
+    )
+
+    val readTextCutOffLeft = SpokenText(
+        hi = "लिखावट बाईं तरफ़ से कटी है। फ़ोन को थोड़ा बाएँ या पीछे करें।",
+        en = "Text is cut off on the left. Move the phone slightly left or back."
+    )
+
+    val readTextCutOffRight = SpokenText(
+        hi = "लिखावट दाईं तरफ़ से कटी है। फ़ोन को थोड़ा दाएँ या पीछे करें।",
+        en = "Text is cut off on the right. Move the phone slightly right or back."
+    )
+
+    val readTextCutOffTop = SpokenText(
+        hi = "लिखावट ऊपर से कटी है। फ़ोन को थोड़ा ऊपर या पीछे करें।",
+        en = "Text is cut off at the top. Move the phone slightly up or back."
+    )
+
+    val readTextCutOffBottom = SpokenText(
+        hi = "लिखावट नीचे से कटी है। फ़ोन को थोड़ा नीचे या पीछे करें।",
+        en = "Text is cut off at the bottom. Move the phone slightly down or back."
+    )
+
+    val readTextCutOffMultiple = SpokenText(
+        hi = "लिखावट किनारों से कटी है। पूरी लिखावट देखने के लिए फ़ोन को थोड़ा पीछे करें।",
+        en = "Text is cut off at the edges. Move the phone slightly back to fit all the text."
+    )
+
+    val readTextError = SpokenText(
+        hi = "लिखावट पढ़ी नहीं जा सकी। फिर कोशिश करें।",
+        en = "Could not read the text. Please try again."
+    )
+
+    fun readTextCutOffGuidance(edges: Set<org.drishtimitra.app.vision.CutOffEdge>): SpokenText {
+        if (edges.isEmpty()) return readTextCutOffMultiple
+        if (edges.size > 1) return readTextCutOffMultiple
+        return when (edges.first()) {
+            org.drishtimitra.app.vision.CutOffEdge.LEFT -> readTextCutOffLeft
+            org.drishtimitra.app.vision.CutOffEdge.RIGHT -> readTextCutOffRight
+            org.drishtimitra.app.vision.CutOffEdge.TOP -> readTextCutOffTop
+            org.drishtimitra.app.vision.CutOffEdge.BOTTOM -> readTextCutOffBottom
+        }
+    }
+
     fun describe(objects: List<TrackedObject>): SpokenText {
         val visible = objects
             .filter { it.confidence >= DetectionPolicy.MIN_CONFIDENCE }
@@ -339,6 +396,17 @@ object PhraseBook {
             "around me", "around", "describe", "what is ahead", "what's ahead",
             "aas-paas", "aas paas", "aaspas", "mere aas", "samne kya",
             "आस-पास", "आस पास", "मेरे आस", "सामने क्या", "बताओ", "बताएं", "बताइए"
+        )
+        return triggers.any { text.contains(it) }
+    }
+
+    fun isReadTextCommand(transcript: String): Boolean {
+        val text = transcript.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return false
+        val triggers = listOf(
+            "read", "read text", "read this", "what does it say", "what is written",
+            "padho", "padhen", "padhiye", "padh kar", "padh ke", "kya likha", "likha hai",
+            "पढ़ो", "पढ़ें", "पढ़िए", "पढ़कर", "पढ़ के", "क्या लिखा", "लिखा है", "लिखावट"
         )
         return triggers.any { text.contains(it) }
     }

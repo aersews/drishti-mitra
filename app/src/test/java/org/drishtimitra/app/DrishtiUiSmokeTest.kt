@@ -61,6 +61,7 @@ class DrishtiUiSmokeTest {
     @Test
     fun mainScreenHasThreeLargeControls() {
         var described = false
+        var readClicked = false
         val state = DrishtiUiState(
             screen = Screen.MAIN,
             language = AppLanguage.HINDI,
@@ -80,16 +81,20 @@ class DrishtiUiSmokeTest {
                     onSettings = {},
                     onCameraReady = {},
                     onCameraError = {},
-                    onRetryCamera = {}
+                    onRetryCamera = {},
+                    onReadText = { readClicked = true }
                 )
             }
         }
         compose.onNodeWithTag("main_screen").assertIsDisplayed()
         compose.onNodeWithTag("describe_button").assertIsDisplayed()
+        compose.onNodeWithTag("read_text_button").assertIsDisplayed()
         compose.onNodeWithTag("voice_button").assertIsDisplayed()
         compose.onNodeWithTag("settings_button").assertIsDisplayed()
         compose.onNodeWithTag("describe_button").performClick()
         assertTrue(described)
+        compose.onNodeWithTag("read_text_button").performClick()
+        assertTrue(readClicked)
     }
 
     @Test

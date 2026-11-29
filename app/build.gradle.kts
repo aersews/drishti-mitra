@@ -123,6 +123,9 @@ dependencies {
   // On-device vision-language model runtime (LiteRT-LM Kotlin API).
   implementation(libs.litertlm.android)
 
+  // Bundled, 100% offline on-device OCR for both Devanagari (Hindi) and Latin (English) scripts.
+  implementation(libs.mlkit.text.recognition.devanagari)
+
   testImplementation(platform(libs.androidx.compose.bom))
   testImplementation(libs.junit)
   testImplementation(libs.androidx.junit)

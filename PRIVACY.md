@@ -38,10 +38,12 @@ system document picker (`ACTION_OPEN_DOCUMENT`), which grants one-file read
 access without requiring broad storage permissions.
 
 All scene explanation inference (`com.google.ai.edge.litertlm:litertlm-android:0.10.2`)
-runs 100% locally on the device. Camera snapshots taken on long-press are
-copied in memory from the latest `FrameSource` analysis frame, passed to the
-local LiteRT-LM engine, and recycled immediately when the explanation finishes
-or is cancelled.
+and on-device text recognition (`com.google.mlkit:text-recognition-devanagari:16.0.1`,
+which statically bundles both Devanagari and Latin OCR models inside the APK)
+run 100% locally on the device. Camera snapshots taken on long-press or when
+tapping **पढ़ें / Read** are copied in memory from the latest `FrameSource`
+analysis frame, processed locally in RAM, and recycled immediately when
+finished or cancelled.
 
 These preferences and model weights are never uploaded. The app declares no
 `INTERNET` permission. Android backup is disabled for the app.

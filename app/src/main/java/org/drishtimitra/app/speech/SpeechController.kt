@@ -168,24 +168,34 @@ class SpeechController(
             pending = Pending(text, language, flush)
             return
         }
-        speakRaw(text.forLanguage(effectiveLanguage), flush)
+        val targetLang = resolveLanguage(language)
+        speakRaw(text.forLanguage(targetLang), targetLang, flush)
     }
 
     /**
-     * Queues or flushes a single streamed sentence from the on-device scene explainer.
+     * Queues or flushes a single sentence (from the on-device scene explainer or
+     * text reader) in its detected [language] ([AppLanguage.HINDI] for Devanagari,
+     * [AppLanguage.ENGLISH] for Latin).
      * The first sentence uses [flush] = true (`QUEUE_FLUSH`) and subsequent sentences
-     * use [flush] = false (`QUEUE_ADD`) for sentence-by-sentence streaming.
+     * use [flush] = false (`QUEUE_ADD`).
      */
     fun speakSentence(sentence: String, language: AppLanguage, flush: Boolean) {
-        desiredLanguage = language
         val trimmed = sentence.trim()
         if (trimmed.isEmpty()) return
         if (!ttsReady) {
             pending = Pending(SpokenText(trimmed, trimmed), language, flush)
             return
         }
-        speakRaw(trimmed, flush)
+        val targetLang = resolveLanguage(language)
+        speakRaw(trimmed, targetLang, flush)
     }
+
+    private fun resolveLanguage(requested: AppLanguage): AppLanguage =
+        if (requested == AppLanguage.HINDI && !hindiAvailable) {
+            AppLanguage.ENGLISH
+        } else {
+            requested
+        }
 
     /**
      * Immediately stops active TTS playback (used when cancelling scene explanation with a tap).
@@ -221,14 +231,14 @@ class SpeechController(
         }
     }
 
-    private fun speakRaw(text: String, flush: Boolean) {
+    private fun speakRaw(text: String, language: AppLanguage, flush: Boolean) {
         if (text.isBlank()) return
         mainHandler.post {
             val engine = tts
             if (!ttsReady || engine == null) return@post
             requestFocus()
             engine.setSpeechRate(speed.rate)
-            val result = engine.setLanguage(if (effectiveLanguage == AppLanguage.HINDI) HINDI else ENGLISH)
+            val result = engine.setLanguage(if (language == AppLanguage.HINDI) HINDI else ENGLISH)
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                 effectiveLanguage = AppLanguage.ENGLISH
                 engine.setLanguage(ENGLISH)

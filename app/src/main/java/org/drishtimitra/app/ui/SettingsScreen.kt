@@ -291,7 +291,7 @@ fun SettingsScreen(
                         color = Info
                     )
                     Text(
-                        text = "EfficientDet-Lite2 int8 · Gemma 4 E2B LiteRT-LM",
+                        text = "EfficientDet-Lite2 · Gemma 4 E2B · ML Kit OCR (Deva+Latn)",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )
