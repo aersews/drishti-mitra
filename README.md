@@ -76,21 +76,32 @@ app can honestly measure.
     `GhostFaceNets`, `SFace`, `EdgeFace`) rely on non-commercial training
     datasets (`MS-Celeb-1M` / `MS1MV2` / `Glint360K` / `WebFace260M`), no
     unlicensed face-embedding weights are bundled. Everything is implemented
-    behind the `FaceEmbedder` interface (`UnconfiguredCommercialFaceEmbedder` in
-    production, `FakeFaceEmbedder` for tests and debug FAR/FRR evaluation). See
-    [MODEL_CARD.md](MODEL_CARD.md) for the ranked candidate table.
+    behind the `FaceEmbedder` interface (`MediaPipeFaceEmbedder.createOrFallback`
+    loading an external `face_embedder.tflite` via MediaPipe `ImageEmbedder` if
+    sideloaded, falling back to `UnconfiguredCommercialFaceEmbedder`, and
+    `FakeFaceEmbedder` for tests and debug inspection). If the embedding model
+    is missing when a face is detected (or when Known People is turned on), the
+    app announces this aloud (`PhraseBook.faceEmbeddingModelMissing`) rather
+    than failing silently. See [MODEL_CARD.md](MODEL_CARD.md) for the ranked
+    candidate table.
   - **Conservative matching & tentative announcements:** `FaceMatchingPolicy`
     and `KnownPersonTracker` require cosine similarity `>= 0.72`, a `>= 0.08`
     margin over the second-best person, `3` consecutive frame agreements, and a
     `60 s` per-person cooldown, announcing at most 3 people as `"शायद <name>"` /
     `"Looks like <name>"` with direction and distance band.
-  - **One-time registration & voice deletion:** `FaceRegistrationStateMachine`
-    offers registration at most once per tracked close, stable, clear unknown
-    face, captures multi-frame embeddings on `"हाँ"` / `"yes"`, reads back the
-    spoken name for confirmation, supports `"नहीं"` / `"no"` and `"आज फिर मत पूछो"`
-    / `"don't ask again today"`, and immediately zeros temporary embeddings on
-    decline, cancellation, interruption, or timeout. Supports voice deletion
-    (`"<name> को भूल जाओ"` / `"forget <name>"` and `"सबको हटाओ"` / `"delete everyone"`).
+  - **Explicit registration state machine & voice deletion:** `FaceRegistrationStateMachine`
+    transitions explicitly through:
+    `Idle -> UnknownFaceStable -> AskRegister ("Someone new. Register them?") -> AwaitYesNo (voice) -> AwaitName (voice) -> ConfirmName (read back, yes/no) -> Save`.
+    It offers registration at most once per tracked close, stable, clear unknown
+    face, suppresses re-asking for that person for the session when the user
+    says `"नहीं"` / `"no"`, times out after 10 seconds of silence (and says so
+    aloud), supports `"आज फिर मत पूछो"` / `"don't ask again today"`, and
+    immediately zeros temporary embeddings on decline, cancellation,
+    interruption, or timeout. All face pipeline and state machine transitions are
+    logged under tag `DrishtiFace`, and **Face Pipeline Debug** (`FaceDebugScreen`)
+    in Settings displays the current state machine state and last embedding
+    similarity. Supports voice deletion (`"<name> को भूल जाओ"` / `"forget <name>"`
+    and `"सबको हटाओ"` / `"delete everyone"`).
   - **Encrypted local store & PIN-protected Caregiver Mode:** `EncryptedFaceStore`
     encrypts embeddings, names, and optional `64x64` thumbnails at rest using a
     256-bit AES-GCM key in the Android Keystore (`noBackupFilesDir`, excluded in
@@ -245,6 +256,7 @@ app/src/main/java/org/drishtimitra/app/
     SettingsScreen.kt          language, speed, alerts, Known People, scene model, voice debug, safety, about
     CaregiverScreen.kt         PIN-protected Caregiver Mode with FLAG_SECURE
     VoiceDebugScreen.kt        last recognized text, language, recognizer state & push-to-talk test
+    FaceDebugScreen.kt         current face state machine state, last embedding similarity & DrishtiFace diagnostics
     PermissionScreen.kt        camera permission recovery
     DebugEvaluationScreen.kt   debug-only object & face (FAR/FRR) evaluation screen
     CameraPreview.kt           CameraX preview + ImageAnalysis binding

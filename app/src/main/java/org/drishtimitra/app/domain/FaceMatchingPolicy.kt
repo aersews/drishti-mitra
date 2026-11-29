@@ -211,6 +211,7 @@ class KnownPersonTracker(
         var consecutiveUnknownFrames: Int = 0,
         var maxCenterJitter: Float = 0f,
         var latestEmbedding: FloatArray = FloatArray(0),
+        val recentEmbeddings: MutableList<FloatArray> = mutableListOf(),
         var latestThumbnailJpeg: ByteArray? = null,
         var latestFace: DetectedFace
     )
@@ -219,10 +220,20 @@ class KnownPersonTracker(
     private val lastAnnouncedPersonAtMs = HashMap<String, Long>()
     private var nextTrackSeq = 0
 
+    @Volatile
+    var lastSimilarityScore: Float? = null
+        private set
+
+    @Volatile
+    var lastMatchedName: String? = null
+        private set
+
     @Synchronized
     fun clear() {
         tracks.clear()
         lastAnnouncedPersonAtMs.clear()
+        lastSimilarityScore = null
+        lastMatchedName = null
     }
 
     @Synchronized
@@ -245,6 +256,9 @@ class KnownPersonTracker(
         val usedTrackKeys = HashSet<String>()
         val candidateAnnouncements = mutableListOf<RecognizedPersonAnnouncement>()
         val unknownCandidates = mutableListOf<StableUnknownFace>()
+        var frameBestSimilarity: Float? = null
+        var frameMatchedName: String? = null
+        var stabilizingUnknown = false
 
         for (obs in qualityObservations) {
             val box = obs.face.box
@@ -262,6 +276,10 @@ class KnownPersonTracker(
                 matchedTrack.lastBox = box
                 matchedTrack.lastSeenAtMs = nowMs
                 matchedTrack.latestEmbedding = obs.embedding
+                matchedTrack.recentEmbeddings.add(obs.embedding.copyOf())
+                while (matchedTrack.recentEmbeddings.size > 4) {
+                    matchedTrack.recentEmbeddings.removeAt(0)
+                }
                 if (obs.thumbnailJpeg != null) {
                     matchedTrack.latestThumbnailJpeg = obs.thumbnailJpeg
                 }
@@ -274,11 +292,19 @@ class KnownPersonTracker(
                     lastBox = box,
                     lastSeenAtMs = nowMs,
                     latestEmbedding = obs.embedding,
+                    recentEmbeddings = mutableListOf(obs.embedding.copyOf()),
                     latestThumbnailJpeg = obs.thumbnailJpeg,
                     latestFace = obs.face
                 ).also { tracks[key] = it }
             }
             usedTrackKeys.add(track.trackKey)
+
+            val rawSim = highestRawSimilarity(obs.embedding, registeredPeople)
+            if (rawSim >= -1f && registeredPeople.isNotEmpty()) {
+                if (frameBestSimilarity == null || rawSim > frameBestSimilarity!!) {
+                    frameBestSimilarity = rawSim
+                }
+            }
 
             val match = FaceMatchingPolicy.matchEmbedding(
                 embedding = obs.embedding,
@@ -291,6 +317,8 @@ class KnownPersonTracker(
             val distance = FaceMatchingPolicy.estimateFaceDistance(box)
 
             if (match != null) {
+                frameBestSimilarity = match.similarity
+                frameMatchedName = match.name
                 track.consecutiveUnknownFrames = 0
                 track.maxCenterJitter = 0f
                 if (track.matchedPersonId == match.personId) {
@@ -319,16 +347,20 @@ class KnownPersonTracker(
             } else {
                 // Checks if it's even loosely close to any known person (between 0.55 and threshold);
                 // only treat as clearly unknown if best similarity to any registered person is < 0.58f.
-                val highestRawSimilarity = highestRawSimilarity(obs.embedding, registeredPeople)
+                val highestRawSim = rawSim
                 track.matchedPersonId = null
                 track.matchedPersonName = null
                 track.consecutiveMatchFrames = 0
+                track.lastSimilarity = if (highestRawSim >= 0f) highestRawSim else 0f
 
-                if (highestRawSimilarity < 0.58f) {
+                if (highestRawSim < 0.58f) {
                     track.consecutiveUnknownFrames += 1
                     val isClose = distance == DistanceBand.VERY_CLOSE || distance == DistanceBand.CLOSE
                     val isStable = track.consecutiveUnknownFrames >= requiredUnknownStableFrames &&
                         track.maxCenterJitter <= FaceMatchingPolicy.MAX_STABLE_UNKNOWN_JITTER
+                    if (isClose && !isStable && track.consecutiveUnknownFrames >= 2) {
+                        stabilizingUnknown = true
+                    }
                     if (isClose && isStable) {
                         unknownCandidates += StableUnknownFace(
                             trackKey = track.trackKey,
@@ -337,7 +369,8 @@ class KnownPersonTracker(
                             direction = direction,
                             distance = distance,
                             consecutiveFrames = track.consecutiveUnknownFrames,
-                            thumbnailJpeg = track.latestThumbnailJpeg
+                            thumbnailJpeg = track.latestThumbnailJpeg,
+                            collectedEmbeddings = track.recentEmbeddings.map { it.copyOf() }
                         )
                     }
                 } else {
@@ -345,6 +378,11 @@ class KnownPersonTracker(
                     track.consecutiveUnknownFrames = 0
                 }
             }
+        }
+
+        if (frameBestSimilarity != null) {
+            lastSimilarityScore = frameBestSimilarity
+            lastMatchedName = frameMatchedName
         }
 
         val sortedAnnouncements = candidateAnnouncements
@@ -370,7 +408,11 @@ class KnownPersonTracker(
 
         return FaceTrackingSnapshot(
             announcements = sortedAnnouncements,
-            stableUnknownCandidate = bestUnknown
+            stableUnknownCandidate = bestUnknown,
+            lastEvaluatedSimilarity = frameBestSimilarity ?: lastSimilarityScore,
+            lastMatchedPersonName = frameMatchedName ?: lastMatchedName,
+            activeTracksCount = tracks.size,
+            hasStabilizingUnknownFace = stabilizingUnknown || bestUnknown != null
         )
     }
 

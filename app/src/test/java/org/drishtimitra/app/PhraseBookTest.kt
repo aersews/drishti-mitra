@@ -197,7 +197,13 @@ class PhraseBookTest {
             PhraseBook.voiceDebugButton.hi,
             PhraseBook.voiceDebugButton.en,
             PhraseBook.voiceDebugTitle.hi,
-            PhraseBook.voiceDebugTitle.en
+            PhraseBook.voiceDebugTitle.en,
+            PhraseBook.faceEmbeddingModelMissing.hi,
+            PhraseBook.faceEmbeddingModelMissing.en,
+            PhraseBook.faceDebugButton.hi,
+            PhraseBook.faceDebugButton.en,
+            PhraseBook.faceDebugTitle.hi,
+            PhraseBook.faceDebugTitle.en
         )
         for (kind in ObjectKind.entries) {
             for (direction in Direction.entries) {

@@ -202,4 +202,44 @@ class DrishtiUiSmokeTest {
         compose.onNodeWithTag("voice_debug_ptt_button").performClick()
         assertTrue(pttClicked)
     }
+
+    @Test
+    fun faceDebugScreenDisplaysStateAndLastEmbeddingSimilarity() {
+        var pttClicked = false
+        var toggleFakeClicked = false
+        val state = DrishtiUiState(
+            screen = Screen.FACE_DEBUG,
+            language = AppLanguage.ENGLISH,
+            spokenLanguage = AppLanguage.ENGLISH,
+            knownPeopleEnabled = true,
+            faceEmbedderAvailable = true,
+            faceEmbedderDescription = "FakeFaceEmbedder (test-only · 128-D L2-normalized)",
+            faceStateLabel = "AwaitYesNo",
+            faceTransitionHistoryText = "Idle -> UnknownFaceStable -> AskRegister -> AwaitYesNo",
+            lastFaceSimilarity = 0.842f,
+            lastFaceSimilarityText = "0.842 (best: Priya, threshold=0.72)",
+            lastDetectedFacesCount = 1
+        )
+        compose.setContent {
+            DrishtiTheme {
+                org.drishtimitra.app.ui.FaceDebugScreen(
+                    state = state,
+                    onPushToTalk = { pttClicked = true },
+                    onToggleKnownPeople = {},
+                    onToggleTestFakeEmbedder = { toggleFakeClicked = true },
+                    onBack = {}
+                )
+            }
+        }
+        compose.onNodeWithTag("face_debug_screen").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_state").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_transition_history").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_similarity").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_detected_count").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_embedder_status").assertIsDisplayed()
+        compose.onNodeWithTag("face_debug_toggle_fake_embedder").performScrollTo().performClick()
+        assertTrue(toggleFakeClicked)
+        compose.onNodeWithTag("face_debug_ptt_button").performClick()
+        assertTrue(pttClicked)
+    }
 }

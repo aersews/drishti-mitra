@@ -6,43 +6,83 @@ import java.util.Locale
  * Pure Kotlin state machine for unknown-person registration prompts and voice/typed
  * enrollment in Phase 4: Known People.
  *
+ * Explicit state flow:
+ * `Idle -> UnknownFaceStable -> AskRegister ("Someone new. Register them?") ->
+ *  AwaitYesNo (voice) -> AwaitName (voice) -> ConfirmName (read back, yes/no) -> Save`
+ *
  * Non-negotiable policy rules enforced here:
  * - Offer registration at most ONCE per tracked face (`offeredTrackKeys`), and only
  *   when the face is close (`VERY_CLOSE` or `CLOSE`), stable, and clearly visible.
- * - Voice flow:
- *   1. Offer: "Someone new is in front of you. Do you want to register them? Say yes or no."
- *      Supports "no" and "don't ask again today".
- *   2. On "yes": capture several embeddings ([targetEmbeddingsCount] = 3) across frames/angles,
- *      then ask for the name by speech.
- *   3. Read the name back and ask for confirmation ("I heard <name>. Is that correct? Say yes or no.").
- *   4. Handle misrecognized Hindi/English names with a retry and a spelled/typed fallback
- *      in Caregiver Mode.
- * - Never register automatically.
+ * - Saying "no" suppresses re-asking for that person for the session (both by track key
+ *   and by face embedding similarity `>= 0.68f` in `declinedSessionEmbeddings`).
+ * - Time out after 10 seconds of silence ([DEFAULT_STEP_TIMEOUT_MS] = 10,000 ms) and say so.
  * - Immediately zero out (`fill(0f)`) and discard any temporary embeddings if the user
  *   says no, cancels, is interrupted by another voice command, or times out.
  */
 class FaceRegistrationStateMachine(
     private val targetEmbeddingsCount: Int = DEFAULT_TARGET_EMBEDDINGS,
-    private val stepTimeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS,
+    val stepTimeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS,
     private val suppressTodayDurationMs: Long = DEFAULT_SUPPRESS_TODAY_MS,
-    private val maxVoiceNameAttempts: Int = DEFAULT_MAX_VOICE_NAME_ATTEMPTS
+    private val maxVoiceNameAttempts: Int = DEFAULT_MAX_VOICE_NAME_ATTEMPTS,
+    private val logger: (String) -> Unit = {}
 ) {
     companion object {
-        const val DEFAULT_TARGET_EMBEDDINGS = 3
-        const val DEFAULT_STEP_TIMEOUT_MS = 15_000L
+        const val DEFAULT_TARGET_EMBEDDINGS = 1
+        const val DEFAULT_STEP_TIMEOUT_MS = 10_000L
         const val DEFAULT_SUPPRESS_TODAY_MS = 24L * 60L * 60L * 1000L
         const val DEFAULT_MAX_VOICE_NAME_ATTEMPTS = 2
+        const val DECLINED_PERSON_SIMILARITY_THRESHOLD = 0.68f
+    }
+
+    /**
+     * Explicit state machine stages displayed on the Face Debug screen and logged under `"DrishtiFace"`.
+     */
+    enum class Stage(val label: String) {
+        IDLE("Idle"),
+        UNKNOWN_FACE_STABLE("UnknownFaceStable"),
+        ASK_REGISTER("AskRegister"),
+        AWAIT_YES_NO("AwaitYesNo"),
+        CAPTURING_EMBEDDINGS("CapturingEmbeddings"),
+        AWAIT_NAME("AwaitName"),
+        CONFIRM_NAME("ConfirmName"),
+        AWAIT_CAREGIVER_TYPED_NAME("AwaitCaregiverTypedName"),
+        SAVE("Save")
     }
 
     sealed interface State {
-        data object Idle : State
+        val stage: Stage
+
+        data object Idle : State {
+            override val stage: Stage = Stage.IDLE
+        }
+
+        data class UnknownFaceStable(
+            val trackKey: String,
+            val initialEmbedding: FloatArray,
+            val thumbnailJpeg: ByteArray?,
+            val detectedAtMs: Long
+        ) : State {
+            override val stage: Stage = Stage.UNKNOWN_FACE_STABLE
+        }
+
+        data class AskRegister(
+            val trackKey: String,
+            val initialEmbedding: FloatArray,
+            val thumbnailJpeg: ByteArray?,
+            val askedAtMs: Long
+        ) : State {
+            override val stage: Stage = Stage.ASK_REGISTER
+        }
 
         data class OfferingRegistration(
             val trackKey: String,
             val initialEmbedding: FloatArray,
             val thumbnailJpeg: ByteArray?,
-            val askedAtMs: Long
-        ) : State
+            val askedAtMs: Long,
+            val preCollectedEmbeddings: List<FloatArray> = emptyList()
+        ) : State {
+            override val stage: Stage = Stage.AWAIT_YES_NO
+        }
 
         data class CapturingEmbeddings(
             val trackKey: String,
@@ -50,7 +90,9 @@ class FaceRegistrationStateMachine(
             val thumbnailJpeg: ByteArray?,
             val targetCount: Int,
             val startedAtMs: Long
-        ) : State
+        ) : State {
+            override val stage: Stage = Stage.CAPTURING_EMBEDDINGS
+        }
 
         data class AwaitingName(
             val trackKey: String,
@@ -58,7 +100,9 @@ class FaceRegistrationStateMachine(
             val thumbnailJpeg: ByteArray?,
             val attempt: Int,
             val askedAtMs: Long
-        ) : State
+        ) : State {
+            override val stage: Stage = Stage.AWAIT_NAME
+        }
 
         data class ConfirmingName(
             val trackKey: String,
@@ -67,7 +111,9 @@ class FaceRegistrationStateMachine(
             val thumbnailJpeg: ByteArray?,
             val attempt: Int,
             val askedAtMs: Long
-        ) : State
+        ) : State {
+            override val stage: Stage = Stage.CONFIRM_NAME
+        }
 
         /**
          * Entered when voice name recognition fails twice and the user is invited
@@ -78,7 +124,17 @@ class FaceRegistrationStateMachine(
             val capturedEmbeddings: MutableList<FloatArray>,
             val thumbnailJpeg: ByteArray?,
             val startedAtMs: Long
-        ) : State
+        ) : State {
+            override val stage: Stage = Stage.AWAIT_CAREGIVER_TYPED_NAME
+        }
+
+        data class Save(
+            val trackKey: String,
+            val confirmedName: String,
+            val savedAtMs: Long
+        ) : State {
+            override val stage: Stage = Stage.SAVE
+        }
     }
 
     sealed interface Transition {
@@ -104,27 +160,85 @@ class FaceRegistrationStateMachine(
     var state: State = State.Idle
         private set
 
+    val currentStage: Stage
+        get() = state.stage
+
+    val stage: Stage
+        get() = state.stage
+
+    private val _transitionHistory = mutableListOf(Stage.IDLE)
+    val transitionHistory: List<Stage>
+        get() = _transitionHistory.toList()
+
+    var lastTransitionSummary: String = Stage.IDLE.label
+        private set
+
     private val offeredTrackKeys = HashSet<String>()
+    private val declinedTrackKeys = HashSet<String>()
+    private val declinedSessionEmbeddings = mutableListOf<FloatArray>()
     private var suppressedUntilMs: Long = -1L
 
     val isActive: Boolean
-        get() = state !is State.Idle
+        get() = state !is State.Idle && state !is State.Save
 
     val hasPendingCaregiverRegistration: Boolean
-        get() = state !is State.Idle
+        get() = state !is State.Idle && state !is State.Save
 
     fun hasOfferedForTrack(trackKey: String): Boolean = trackKey in offeredTrackKeys
 
+    fun isPersonDeclinedInSession(trackKey: String, embedding: FloatArray): Boolean {
+        if (trackKey in declinedTrackKeys) return true
+        if (embedding.isEmpty()) return false
+        return declinedSessionEmbeddings.any { declined ->
+            declined.size == embedding.size &&
+                FaceMatchingPolicy.cosineSimilarity(embedding, declined) >= DECLINED_PERSON_SIMILARITY_THRESHOLD
+        }
+    }
+
     fun isSuppressed(nowMs: Long): Boolean = suppressedUntilMs > 0L && nowMs < suppressedUntilMs
 
+    private fun recordStage(nextStage: Stage, detail: String = "") {
+        val prevStage = _transitionHistory.lastOrNull() ?: Stage.IDLE
+        if (prevStage != nextStage) {
+            _transitionHistory.add(nextStage)
+            while (_transitionHistory.size > 12) {
+                _transitionHistory.removeAt(0)
+            }
+        }
+        lastTransitionSummary = _transitionHistory.takeLast(5).joinToString(" -> ") { it.label }
+        val logMsg = if (detail.isNotBlank()) {
+            "State transition: ${prevStage.label} -> ${nextStage.label} ($detail)"
+        } else {
+            "State transition: ${prevStage.label} -> ${nextStage.label}"
+        }
+        logger(logMsg)
+    }
+
     /**
-     * Checks if the active state has timed out. If so, zeros all temporary embeddings
-     * immediately and returns a spoken timeout message.
+     * Resets the silence timer start timestamp for the current interactive voice step
+     * right when TTS finishes speaking the question, so the user gets a full
+     * [stepTimeoutMs] (10 seconds) of silence to answer.
+     */
+    fun markPromptSpoken(nowMs: Long) {
+        state = when (val current = state) {
+            is State.OfferingRegistration -> current.copy(askedAtMs = nowMs)
+            is State.AwaitingName -> current.copy(askedAtMs = nowMs)
+            is State.ConfirmingName -> current.copy(askedAtMs = nowMs)
+            is State.AskRegister -> current.copy(askedAtMs = nowMs)
+            else -> current
+        }
+    }
+
+    /**
+     * Checks if the active state has timed out after [stepTimeoutMs] (10 seconds of silence).
+     * If so, zeros all temporary embeddings immediately and returns a spoken timeout message.
      */
     fun checkTimeout(nowMs: Long): Transition {
         val current = state
         val startedAt = when (current) {
-            is State.Idle -> return Transition.None
+            is State.Idle, is State.Save -> return Transition.None
+            is State.UnknownFaceStable -> current.detectedAtMs
+            is State.AskRegister -> current.askedAtMs
             is State.OfferingRegistration -> current.askedAtMs
             is State.CapturingEmbeddings -> current.startedAtMs
             is State.AwaitingName -> current.askedAtMs
@@ -132,6 +246,7 @@ class FaceRegistrationStateMachine(
             is State.AwaitingCaregiverTypedName -> current.startedAtMs
         }
         if (nowMs - startedAt >= stepTimeoutMs) {
+            logger("Silence timeout (${stepTimeoutMs}ms) in stage ${current.stage.label} -> cancelling registration")
             zeroAndDiscardCurrentState()
             return Transition.SpeakOnly(PhraseBook.faceRegisterTimeout)
         }
@@ -140,8 +255,14 @@ class FaceRegistrationStateMachine(
 
     /**
      * Considers a [StableUnknownFace] from [KnownPersonTracker].
-     * Offers registration at most ONCE per `trackKey`, only when `state is Idle`,
-     * not suppressed for today, and the face is close (`VERY_CLOSE` or `CLOSE`).
+     *
+     * Executes explicit state machine transitions:
+     * `Idle -> UnknownFaceStable -> AskRegister -> AwaitYesNo`
+     *
+     * Rules enforced:
+     * - Ask at most ONCE per `trackKey`.
+     * - Never re-ask for a person who was declined with "no" during this session.
+     * - Only when `state is Idle`, not suppressed for today, and the face is close (`VERY_CLOSE` or `CLOSE`).
      */
     fun considerUnknownFace(
         candidate: StableUnknownFace,
@@ -153,6 +274,11 @@ class FaceRegistrationStateMachine(
         if (state !is State.Idle) return Transition.None
         if (isSuppressed(nowMs)) return Transition.None
         if (candidate.trackKey in offeredTrackKeys) return Transition.None
+        if (isPersonDeclinedInSession(candidate.trackKey, candidate.embedding)) {
+            logger("Suppressing registration offer for ${candidate.trackKey}: person already declined in this session")
+            offeredTrackKeys.add(candidate.trackKey)
+            return Transition.None
+        }
         if (candidate.distance != DistanceBand.VERY_CLOSE && candidate.distance != DistanceBand.CLOSE) {
             return Transition.None
         }
@@ -162,13 +288,39 @@ class FaceRegistrationStateMachine(
 
         offeredTrackKeys.add(candidate.trackKey)
         val embeddingCopy = FaceMatchingPolicy.l2Normalize(candidate.embedding.copyOf())
+        val preCollected = candidate.collectedEmbeddings
+            .filter { it.isNotEmpty() }
+            .map { FaceMatchingPolicy.l2Normalize(it.copyOf()) }
         val thumbCopy = candidate.thumbnailJpeg?.copyOf()
-        state = State.OfferingRegistration(
+
+        // Step 1: Idle -> UnknownFaceStable
+        state = State.UnknownFaceStable(
+            trackKey = candidate.trackKey,
+            initialEmbedding = embeddingCopy,
+            thumbnailJpeg = thumbCopy,
+            detectedAtMs = nowMs
+        )
+        recordStage(Stage.UNKNOWN_FACE_STABLE, "track=${candidate.trackKey}, frames=${candidate.consecutiveFrames}")
+
+        // Step 2: UnknownFaceStable -> AskRegister ("Someone new. Register them?")
+        state = State.AskRegister(
             trackKey = candidate.trackKey,
             initialEmbedding = embeddingCopy,
             thumbnailJpeg = thumbCopy,
             askedAtMs = nowMs
         )
+        recordStage(Stage.ASK_REGISTER, "prompt='Someone new. Register them?'")
+
+        // Step 3: AskRegister -> AwaitYesNo (voice)
+        state = State.OfferingRegistration(
+            trackKey = candidate.trackKey,
+            initialEmbedding = embeddingCopy,
+            thumbnailJpeg = thumbCopy,
+            askedAtMs = nowMs,
+            preCollectedEmbeddings = preCollected
+        )
+        recordStage(Stage.AWAIT_YES_NO, "awaiting voice yes/no")
+
         return Transition.SpeakAndListen(
             prompt = PhraseBook.faceRegisterOffer,
             shouldStartListening = true
@@ -178,7 +330,7 @@ class FaceRegistrationStateMachine(
     /**
      * Feeds a new frame embedding while in [State.CapturingEmbeddings].
      * Once [targetEmbeddingsCount] embeddings are collected, prompts the user
-     * to speak the person's name.
+     * to speak the person's name ([Stage.AWAIT_NAME]).
      */
     fun onFrameDuringCapture(
         embedding: FloatArray,
@@ -202,6 +354,7 @@ class FaceRegistrationStateMachine(
                 attempt = 1,
                 askedAtMs = nowMs
             )
+            recordStage(Stage.AWAIT_NAME, "captured=${current.capturedEmbeddings.size}")
             return Transition.SpeakAndListen(
                 prompt = PhraseBook.faceRegisterAskName,
                 shouldStartListening = true
@@ -214,10 +367,6 @@ class FaceRegistrationStateMachine(
 
     /**
      * Processes a voice transcript while registration is active.
-     *
-     * If the user utters an unrelated system command (like "describe around me",
-     * "read text", or "turn off face recognition"), callers should call
-     * [cancelAndDiscard] so temporary embeddings are immediately wiped.
      */
     fun onVoiceTranscript(transcript: String, nowMs: Long): Transition {
         val timeout = checkTimeout(nowMs)
@@ -227,22 +376,32 @@ class FaceRegistrationStateMachine(
         if (trimmed.isEmpty()) return Transition.None
 
         return when (val current = state) {
-            is State.Idle -> Transition.None
+            is State.Idle, is State.Save -> Transition.None
+
+            is State.UnknownFaceStable, is State.AskRegister -> Transition.None
 
             is State.OfferingRegistration -> {
                 when {
                     PhraseBook.isDontAskTodayResponse(trimmed) -> {
                         suppressedUntilMs = nowMs + suppressTodayDurationMs
-                        zeroAndDiscardCurrentState()
+                        rememberDeclinedPerson(current.trackKey, current.initialEmbedding)
+                        zeroAndDiscardCurrentState("don't ask again today")
                         Transition.SpeakOnly(PhraseBook.faceRegisterSuppressedToday)
                     }
                     PhraseBook.isNoResponse(trimmed) -> {
-                        zeroAndDiscardCurrentState()
+                        rememberDeclinedPerson(current.trackKey, current.initialEmbedding)
+                        zeroAndDiscardCurrentState("user said no -> suppressed for session")
                         Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
                     }
                     PhraseBook.isYesResponse(trimmed) -> {
                         val list = mutableListOf(current.initialEmbedding.copyOf())
                         if (targetEmbeddingsCount <= 1) {
+                            // Include any extra stable frames already collected during UnknownFaceStable
+                            for (extra in current.preCollectedEmbeddings) {
+                                if (list.size < 3) {
+                                    list.add(extra.copyOf())
+                                }
+                            }
                             state = State.AwaitingName(
                                 trackKey = current.trackKey,
                                 capturedEmbeddings = list,
@@ -250,6 +409,7 @@ class FaceRegistrationStateMachine(
                                 attempt = 1,
                                 askedAtMs = nowMs
                             )
+                            recordStage(Stage.AWAIT_NAME, "user said yes")
                             Transition.SpeakAndListen(
                                 prompt = PhraseBook.faceRegisterAskName,
                                 shouldStartListening = true
@@ -262,12 +422,14 @@ class FaceRegistrationStateMachine(
                                 targetCount = targetEmbeddingsCount,
                                 startedAtMs = nowMs
                             )
+                            recordStage(Stage.CAPTURING_EMBEDDINGS, "target=$targetEmbeddingsCount")
                             Transition.SpeakOnly(PhraseBook.faceRegisterCapturing)
                         }
                     }
                     else -> {
                         // Repeat yes/no instruction once; if still unclear, cancel safely.
-                        zeroAndDiscardCurrentState()
+                        rememberDeclinedPerson(current.trackKey, current.initialEmbedding)
+                        zeroAndDiscardCurrentState("unrecognized response in AwaitYesNo")
                         Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
                     }
                 }
@@ -278,7 +440,10 @@ class FaceRegistrationStateMachine(
                     if (PhraseBook.isDontAskTodayResponse(trimmed)) {
                         suppressedUntilMs = nowMs + suppressTodayDurationMs
                     }
-                    zeroAndDiscardCurrentState()
+                    current.capturedEmbeddings.firstOrNull()?.let {
+                        rememberDeclinedPerson(current.trackKey, it)
+                    }
+                    zeroAndDiscardCurrentState("user cancelled during CapturingEmbeddings")
                     Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
                 } else {
                     Transition.None
@@ -287,7 +452,10 @@ class FaceRegistrationStateMachine(
 
             is State.AwaitingName -> {
                 if (PhraseBook.isNoResponse(trimmed) || PhraseBook.isCancelCommand(trimmed)) {
-                    zeroAndDiscardCurrentState()
+                    current.capturedEmbeddings.firstOrNull()?.let {
+                        rememberDeclinedPerson(current.trackKey, it)
+                    }
+                    zeroAndDiscardCurrentState("user cancelled during AwaitName")
                     return Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
                 }
                 val candidateName = normalizeSpokenOrSpelledName(trimmed)
@@ -308,6 +476,7 @@ class FaceRegistrationStateMachine(
                         attempt = current.attempt,
                         askedAtMs = nowMs
                     )
+                    recordStage(Stage.CONFIRM_NAME, "name='$candidateName'")
                     Transition.SpeakAndListen(
                         prompt = PhraseBook.faceRegisterConfirmName(candidateName),
                         shouldStartListening = true
@@ -321,7 +490,17 @@ class FaceRegistrationStateMachine(
                         val finalEmbeddings = current.capturedEmbeddings.map { it.copyOf() }
                         val finalThumb = current.thumbnailJpeg?.copyOf()
                         val confirmedName = current.candidateName
-                        zeroAndDiscardCurrentState()
+                        state = State.Save(
+                            trackKey = current.trackKey,
+                            confirmedName = confirmedName,
+                            savedAtMs = nowMs
+                        )
+                        recordStage(Stage.SAVE, "name='$confirmedName'")
+                        current.capturedEmbeddings.forEach { it.fill(0f) }
+                        current.capturedEmbeddings.clear()
+                        current.thumbnailJpeg?.fill(0)
+                        state = State.Idle
+                        recordStage(Stage.IDLE, "saved '$confirmedName'")
                         Transition.CompleteRegistration(
                             name = confirmedName,
                             embeddings = finalEmbeddings,
@@ -346,6 +525,7 @@ class FaceRegistrationStateMachine(
                                 candidateName = corrected,
                                 askedAtMs = nowMs
                             )
+                            recordStage(Stage.CONFIRM_NAME, "correctedName='$corrected'")
                             Transition.SpeakAndListen(
                                 prompt = PhraseBook.faceRegisterConfirmName(corrected),
                                 shouldStartListening = true
@@ -365,7 +545,10 @@ class FaceRegistrationStateMachine(
 
             is State.AwaitingCaregiverTypedName -> {
                 if (PhraseBook.isNoResponse(trimmed) || PhraseBook.isCancelCommand(trimmed)) {
-                    zeroAndDiscardCurrentState()
+                    current.capturedEmbeddings.firstOrNull()?.let {
+                        rememberDeclinedPerson(current.trackKey, it)
+                    }
+                    zeroAndDiscardCurrentState("cancelled in AwaitCaregiverTypedName")
                     Transition.SpeakOnly(PhraseBook.faceRegisterDeclined)
                 } else {
                     val spelled = normalizeSpokenOrSpelledName(trimmed)
@@ -378,6 +561,7 @@ class FaceRegistrationStateMachine(
                             attempt = maxVoiceNameAttempts,
                             askedAtMs = nowMs
                         )
+                        recordStage(Stage.CONFIRM_NAME, "spelled='$spelled'")
                         Transition.SpeakAndListen(
                             prompt = PhraseBook.faceRegisterConfirmName(spelled),
                             shouldStartListening = true
@@ -402,7 +586,15 @@ class FaceRegistrationStateMachine(
         val thumbnail: ByteArray?
 
         when (val current = state) {
-            is State.Idle -> return null
+            is State.Idle, is State.Save -> return null
+            is State.UnknownFaceStable -> {
+                embeddings = listOf(current.initialEmbedding.copyOf())
+                thumbnail = current.thumbnailJpeg?.copyOf()
+            }
+            is State.AskRegister -> {
+                embeddings = listOf(current.initialEmbedding.copyOf())
+                thumbnail = current.thumbnailJpeg?.copyOf()
+            }
             is State.OfferingRegistration -> {
                 embeddings = listOf(current.initialEmbedding.copyOf())
                 thumbnail = current.thumbnailJpeg?.copyOf()
@@ -425,7 +617,8 @@ class FaceRegistrationStateMachine(
             }
         }
 
-        zeroAndDiscardCurrentState()
+        recordStage(Stage.SAVE, "caregiverTyped='$cleaned'")
+        zeroAndDiscardCurrentState("saved via Caregiver Mode")
         return Transition.CompleteRegistration(
             name = cleaned,
             embeddings = embeddings,
@@ -439,13 +632,26 @@ class FaceRegistrationStateMachine(
      * Called when the user cancels, says no, times out, or interrupts with another command.
      */
     fun cancelAndDiscard() {
-        zeroAndDiscardCurrentState()
+        zeroAndDiscardCurrentState("cancelAndDiscard")
     }
 
     fun resetAll() {
-        zeroAndDiscardCurrentState()
+        zeroAndDiscardCurrentState("resetAll")
         offeredTrackKeys.clear()
+        declinedTrackKeys.clear()
+        declinedSessionEmbeddings.forEach { it.fill(0f) }
+        declinedSessionEmbeddings.clear()
         suppressedUntilMs = -1L
+        _transitionHistory.clear()
+        _transitionHistory.add(Stage.IDLE)
+        lastTransitionSummary = Stage.IDLE.label
+    }
+
+    private fun rememberDeclinedPerson(trackKey: String, embedding: FloatArray) {
+        declinedTrackKeys.add(trackKey)
+        if (embedding.isNotEmpty()) {
+            declinedSessionEmbeddings.add(FaceMatchingPolicy.l2Normalize(embedding.copyOf()))
+        }
     }
 
     private fun handleFailedNameAttempt(
@@ -463,6 +669,7 @@ class FaceRegistrationStateMachine(
                 attempt = attempt + 1,
                 askedAtMs = nowMs
             )
+            recordStage(Stage.AWAIT_NAME, "retry attempt=${attempt + 1}")
             Transition.SpeakAndListen(
                 prompt = PhraseBook.faceRegisterNameRetry,
                 shouldStartListening = true
@@ -474,15 +681,26 @@ class FaceRegistrationStateMachine(
                 thumbnailJpeg = thumbnail,
                 startedAtMs = nowMs
             )
+            recordStage(Stage.AWAIT_CAREGIVER_TYPED_NAME, "max voice attempts reached")
             Transition.SpeakOnly(PhraseBook.faceRegisterRetryOrCaregiver)
         }
     }
 
-    private fun zeroAndDiscardCurrentState() {
+    private fun zeroAndDiscardCurrentState(reason: String = "") {
+        val wasNotIdle = state !is State.Idle
         when (val current = state) {
-            is State.Idle -> Unit
+            is State.Idle, is State.Save -> Unit
+            is State.UnknownFaceStable -> {
+                current.initialEmbedding.fill(0f)
+                current.thumbnailJpeg?.fill(0)
+            }
+            is State.AskRegister -> {
+                current.initialEmbedding.fill(0f)
+                current.thumbnailJpeg?.fill(0)
+            }
             is State.OfferingRegistration -> {
                 current.initialEmbedding.fill(0f)
+                current.preCollectedEmbeddings.forEach { it.fill(0f) }
                 current.thumbnailJpeg?.fill(0)
             }
             is State.CapturingEmbeddings -> {
@@ -507,6 +725,9 @@ class FaceRegistrationStateMachine(
             }
         }
         state = State.Idle
+        if (wasNotIdle) {
+            recordStage(Stage.IDLE, reason)
+        }
     }
 
     /**

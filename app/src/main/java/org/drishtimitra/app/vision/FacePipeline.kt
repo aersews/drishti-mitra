@@ -5,21 +5,29 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
+import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
 import org.drishtimitra.app.domain.DetectedFace
 import org.drishtimitra.app.domain.EmbeddedFaceObservation
 import org.drishtimitra.app.domain.FaceKeypoint
 import org.drishtimitra.app.domain.FaceMatchingPolicy
 import org.drishtimitra.app.domain.NormalizedBox
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * Shared Logcat tag for all face detection, alignment, embedding, matching,
+ * and registration state machine diagnostics.
+ */
+const val FACE_TAG = "DrishtiFace"
 
 /**
  * Abstraction over on-device face detection + keypoint localization.
@@ -31,7 +39,7 @@ interface FaceDetectorEngine : AutoCloseable {
 
 /**
  * MediaPipe Tasks Vision [FaceDetector] implementation backed by the bundled
- * Apache-2.0 `blaze_face_short_range.tflite` model.
+ * Apache-2.0 `blaze_face_short_range.tflite` model (`com.google.mediapipe:tasks-vision:0.10.35`).
  *
  * Extracts normalized bounding boxes, 6 facial keypoints (left eye, right eye,
  * nose tip, mouth center, left/right tragion), and per-face Laplacian variance
@@ -63,6 +71,7 @@ class MediaPipeFaceDetectorEngine(
             .setMinDetectionConfidence(minConfidence)
             .build()
         detector = FaceDetector.createFromOptions(context.applicationContext, options)
+        Log.i(FACE_TAG, "Initialized $modelDescription (asset=$MODEL_ASSET, minConf=$minConfidence)")
     }
 
     @Synchronized
@@ -75,7 +84,7 @@ class MediaPipeFaceDetectorEngine(
         val result = detector.detect(mpImage)
         val detections = result.detections() ?: return emptyList()
 
-        return detections.mapNotNull { det ->
+        val faces = detections.mapNotNull { det ->
             val score = det.categories().firstOrNull()?.score() ?: 0f
             val rect = det.boundingBox()
             val normBox = NormalizedBox(
@@ -106,6 +115,16 @@ class MediaPipeFaceDetectorEngine(
                 sharpnessScore = sharpness
             )
         }
+        if (faces.isNotEmpty()) {
+            Log.d(
+                FACE_TAG,
+                "MediaPipeFaceDetector detected ${faces.size} face(s): " +
+                    faces.joinToString {
+                        "conf=${"%.2f".format(it.confidence)} size=${"%.2f".format(it.box.width)}x${"%.2f".format(it.box.height)} sharp=${"%.1f".format(it.sharpnessScore)}"
+                    }
+            )
+        }
+        return faces
     }
 
     private fun computeFaceCropSharpness(frameBitmap: Bitmap, box: NormalizedBox): Double {
@@ -164,7 +183,6 @@ object FaceAligner {
         val rightEye = face.rightEye
 
         if (leftEye != null && rightEye != null) {
-            // Ensure eye1 is visually on the left (smaller X) and eye2 on the right (larger X)
             val (e1, e2) = if (leftEye.x <= rightEye.x) {
                 leftEye to rightEye
             } else {
@@ -178,8 +196,6 @@ object FaceAligner {
                 val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
                 val eyeMidX = ((e1.x + e2.x) * 0.5f) * w
                 val eyeMidY = ((e1.y + e2.y) * 0.5f) * h
-                // Standard 112x112 ArcFace/MobileFaceNet canonical eye distance is ~38% of crop width,
-                // positioned at ~38% from the top of the 112x112 crop.
                 val desiredEyeDist = outputSize * 0.38f
                 val scale = (desiredEyeDist / eyeDistPx).coerceIn(0.1f, 8.0f)
 
@@ -231,16 +247,12 @@ object FaceAligner {
  * Abstraction for the face-embedding model (`112x112` aligned face -> L2-normalized vector).
  *
  * Step 0 License Gate compliance:
- * Many popular open pretrained face-embedding weights (e.g. InsightFace / ArcFace /
- * MobileFaceNet / GhostFaceNets / SFace / EdgeFace) are trained on datasets with
- * non-commercial academic restrictions (`MS-Celeb-1M`, `MS1MV2`, `Glint360K`,
- * `WebFace260M`, `CASIA-WebFace`, `VGGFace2`) or carry non-commercial code/weight
- * licenses. Per Step 0 rules:
  * - No unlicensed or non-commercial face-embedding weights are bundled or silently downloaded.
- * - Production defaults to [UnconfiguredCommercialFaceEmbedder] (`isAvailable = false`)
- *   until a commercially licensed `.tflite` model is explicitly selected/approved.
- * - All matching, tracking, registration, encryption, and FAR/FRR evaluation code runs
- *   against this [FaceEmbedder] interface and is tested with [FakeFaceEmbedder].
+ * - If a commercially licensed `.tflite` face embedding model is placed at
+ *   `filesDir/models/face_embedder.tflite` (or `externalFilesDir/models/face_embedder.tflite`),
+ *   [MediaPipeFaceEmbedder] loads it via MediaPipe Tasks Vision [ImageEmbedder].
+ * - Otherwise production defaults to [UnconfiguredCommercialFaceEmbedder] (`isAvailable = false`),
+ *   and the app announces aloud that the face embedding model is missing rather than failing silently.
  */
 interface FaceEmbedder : AutoCloseable {
     val isAvailable: Boolean
@@ -255,6 +267,102 @@ interface FaceEmbedder : AutoCloseable {
 }
 
 /**
+ * MediaPipe Tasks Vision [ImageEmbedder] wrapper (`com.google.mediapipe:tasks-vision:0.10.35`)
+ * that loads a commercially licensed `.tflite` face-embedding model from local storage
+ * when present.
+ */
+class MediaPipeFaceEmbedder(
+    context: Context,
+    private val modelFile: File
+) : FaceEmbedder {
+
+    companion object {
+        const val MODEL_DIR_NAME = "models"
+        const val MODEL_FILE_NAME = "face_embedder.tflite"
+
+        fun candidateModelFiles(context: Context): List<File> {
+            val internalFile = File(File(context.filesDir, MODEL_DIR_NAME), MODEL_FILE_NAME)
+            val externalDir = context.getExternalFilesDir(MODEL_DIR_NAME)
+            val externalFile = externalDir?.let { File(it, MODEL_FILE_NAME) }
+            return listOfNotNull(internalFile, externalFile)
+        }
+
+        fun primaryModelFile(context: Context): File =
+            File(File(context.filesDir, MODEL_DIR_NAME), MODEL_FILE_NAME)
+
+        fun createOrFallback(context: Context): FaceEmbedder {
+            val existing = candidateModelFiles(context).firstOrNull { it.isFile && it.length() > 1024L }
+            if (existing == null) {
+                Log.i(
+                    FACE_TAG,
+                    "No face_embedder.tflite found at ${primaryModelFile(context).absolutePath}; using UnconfiguredCommercialFaceEmbedder"
+                )
+                return UnconfiguredCommercialFaceEmbedder()
+            }
+            return try {
+                MediaPipeFaceEmbedder(context, existing).also {
+                    Log.i(FACE_TAG, "Loaded face embedding model from ${existing.absolutePath}")
+                }
+            } catch (t: Throwable) {
+                Log.e(FACE_TAG, "Failed to load face_embedder.tflite from ${existing.absolutePath}", t)
+                UnconfiguredCommercialFaceEmbedder()
+            }
+        }
+    }
+
+    private val imageEmbedder: ImageEmbedder
+    @Volatile
+    private var detectedDim: Int = 128
+
+    init {
+        val bytes = modelFile.readBytes()
+        val directBuffer = java.nio.ByteBuffer.allocateDirect(bytes.size).apply {
+            put(bytes)
+            rewind()
+        }
+        val baseOptions = BaseOptions.builder()
+            .setModelAssetBuffer(directBuffer)
+            .build()
+        val options = ImageEmbedder.ImageEmbedderOptions.builder()
+            .setBaseOptions(baseOptions)
+            .setRunningMode(RunningMode.IMAGE)
+            .setL2Normalize(true)
+            .build()
+        imageEmbedder = ImageEmbedder.createFromOptions(context.applicationContext, options)
+    }
+
+    override val isAvailable: Boolean = true
+    override val embeddingDimension: Int
+        get() = detectedDim
+    override val modelDescription: String
+        get() = "MediaPipe ImageEmbedder (${modelFile.name}, dim=$detectedDim)"
+
+    @Synchronized
+    override fun embed(alignedFace112: Bitmap): FloatArray? {
+        return try {
+            val mpImage = BitmapImageBuilder(alignedFace112).build()
+            val result = imageEmbedder.embed(mpImage)
+            val first = result.embeddingResult().embeddings().firstOrNull() ?: return null
+            val vec = first.floatEmbedding()
+            if (vec == null || vec.isEmpty()) return null
+            detectedDim = vec.size
+            FaceMatchingPolicy.l2Normalize(vec)
+        } catch (t: Throwable) {
+            Log.e(FACE_TAG, "Face embedding inference failed", t)
+            null
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        try {
+            imageEmbedder.close()
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+/**
  * Default production [FaceEmbedder] while the Step 0 License Gate awaits selection
  * of a commercially licensed face-embedding model. Never produces fake or placeholder
  * matches in production.
@@ -263,7 +371,7 @@ class UnconfiguredCommercialFaceEmbedder : FaceEmbedder {
     override val isAvailable: Boolean = false
     override val embeddingDimension: Int = 128
     override val modelDescription: String =
-        "No face-embedding weights bundled (Step 0 License Gate pending commercial model selection)"
+        "Missing face_embedder.tflite (Step 0 License Gate pending commercial model selection)"
 
     override fun embed(alignedFace112: Bitmap): FloatArray? = null
 
@@ -274,9 +382,6 @@ class UnconfiguredCommercialFaceEmbedder : FaceEmbedder {
  * Test-only and debug-evaluation fake [FaceEmbedder] that computes a deterministic
  * L2-normalized embedding from an image's spatial color/luminance grid or from an
  * explicitly registered test vector table.
- *
- * Never enabled in normal user-facing camera operation unless injected in tests or
- * run inside the debug-only FAR/FRR evaluation harness.
  */
 class FakeFaceEmbedder(
     override val embeddingDimension: Int = 64
@@ -322,12 +427,32 @@ class FakeFaceEmbedder(
 }
 
 /**
- * Throttled coordinator that runs the face pipeline ONLY when:
- * 1. Known People is explicitly enabled by user consent;
- * 2. The primary object detector reports at least one `PERSON` in the current frame;
- * 3. At least [MIN_FACE_PIPELINE_INTERVAL_MS] (650 ms, ~1.5 FPS) has elapsed since
- *    the previous face pipeline run;
- * 4. The face embedder is available.
+ * Detailed output of a single [FacePipelineRunner] frame pass.
+ *
+ * Distinguishes between:
+ * - [detectedFaces]: all raw faces detected by [FaceDetectorEngine] (`MediaPipeFaceDetectorEngine`),
+ * - [qualityFaces]: faces passing size/confidence/sharpness quality checks,
+ * - [observations]: embedded faces ready for [KnownPersonTracker],
+ * - [embedderMissing]: `true` when at least one face was detected by the face detector,
+ *   but [FaceEmbedder.isAvailable] is `false` (so the caller can announce aloud that the
+ *   face embedding model is missing rather than failing silently).
+ */
+data class FacePipelineFrameResult(
+    val detectedFaces: List<DetectedFace>,
+    val qualityFaces: List<DetectedFace>,
+    val observations: List<EmbeddedFaceObservation>,
+    val embedderMissing: Boolean
+)
+
+/**
+ * Throttled coordinator that runs the separate MediaPipe Face Detector pipeline when:
+ * 1. Known People is enabled by user consent;
+ * 2. Either the primary object detector reports a `PERSON`, registration is actively
+ *    capturing, or the periodic close-face check interval ([PERIODIC_FACE_CHECK_INTERVAL_MS])
+ *    has elapsed (so close-up faces are detected even when the full-body COCO detector
+ *    box is cut off);
+ * 3. Runs [FaceDetectorEngine] even if [FaceEmbedder.isAvailable] is `false`, so a missing
+ *    embedding model is detected and announced aloud rather than failing silently.
  */
 class FacePipelineRunner(
     private val faceDetectorProvider: () -> FaceDetectorEngine?,
@@ -336,6 +461,7 @@ class FacePipelineRunner(
 ) {
     companion object {
         const val MIN_FACE_PIPELINE_INTERVAL_MS = 650L
+        const val PERIODIC_FACE_CHECK_INTERVAL_MS = 1_300L
     }
 
     private var lastRunAtMs = 0L
@@ -347,37 +473,61 @@ class FacePipelineRunner(
         nowMs: Long
     ): Boolean {
         if (!knownPeopleEnabled) return false
-        if (!hasPersonDetection && !registrationCapturing) return false
-        val embedder = faceEmbedderProvider()
-        if (!embedder.isAvailable) return false
-        val interval = if (registrationCapturing) minIntervalMs / 2 else minIntervalMs
+        val interval = when {
+            registrationCapturing -> minIntervalMs / 2
+            hasPersonDetection -> minIntervalMs
+            else -> PERIODIC_FACE_CHECK_INTERVAL_MS
+        }
         if (lastRunAtMs != 0L && nowMs - lastRunAtMs < interval) return false
         return true
     }
 
     /**
      * Runs face detection -> quality filtering -> landmark alignment -> embedding
-     * on [frameBitmap]. Always recycles temporary aligned face crops before returning.
+     * on [frameBitmap] and returns a [FacePipelineFrameResult].
+     * Always recycles temporary aligned face crops before returning.
      */
-    fun processFrame(
+    fun processFrameDetailed(
         frameBitmap: Bitmap,
         includeThumbnails: Boolean,
         nowMs: Long
-    ): List<EmbeddedFaceObservation> {
+    ): FacePipelineFrameResult {
         lastRunAtMs = nowMs
-        val detector = faceDetectorProvider() ?: return emptyList()
-        val embedder = faceEmbedderProvider()
-        if (!embedder.isAvailable) return emptyList()
-
+        val detector = faceDetectorProvider()
+        if (detector == null) {
+            Log.w(FACE_TAG, "FaceDetectorEngine is not available")
+            return FacePipelineFrameResult(emptyList(), emptyList(), emptyList(), embedderMissing = false)
+        }
         val detectedFaces = detector.detectFaces(frameBitmap)
-        if (detectedFaces.isEmpty()) return emptyList()
+        if (detectedFaces.isEmpty()) {
+            return FacePipelineFrameResult(emptyList(), emptyList(), emptyList(), embedderMissing = false)
+        }
+
+        val qualityFaces = detectedFaces.filter { FaceMatchingPolicy.isQualitySufficient(it) }
+        val embedder = faceEmbedderProvider()
+        if (!embedder.isAvailable) {
+            Log.w(
+                FACE_TAG,
+                "Face(s) detected (raw=${detectedFaces.size}, quality=${qualityFaces.size}), " +
+                    "but face embedding model is missing (${embedder.modelDescription})"
+            )
+            return FacePipelineFrameResult(
+                detectedFaces = detectedFaces,
+                qualityFaces = qualityFaces,
+                observations = emptyList(),
+                embedderMissing = true
+            )
+        }
 
         val observations = mutableListOf<EmbeddedFaceObservation>()
-        for (face in detectedFaces) {
-            if (!FaceMatchingPolicy.isQualitySufficient(face)) continue
+        for (face in qualityFaces) {
             val aligned = FaceAligner.alignFace(frameBitmap, face)
             try {
-                val embedding = embedder.embed(aligned) ?: continue
+                val embedding = embedder.embed(aligned)
+                if (embedding == null) {
+                    Log.w(FACE_TAG, "Embedder returned null embedding for aligned face")
+                    continue
+                }
                 val normalized = FaceMatchingPolicy.l2Normalize(embedding)
                 val thumb = if (includeThumbnails) {
                     FaceAligner.encodeThumbnailJpeg(aligned)
@@ -395,6 +545,21 @@ class FacePipelineRunner(
                 }
             }
         }
-        return observations
+        return FacePipelineFrameResult(
+            detectedFaces = detectedFaces,
+            qualityFaces = qualityFaces,
+            observations = observations,
+            embedderMissing = false
+        )
     }
+
+    /**
+     * Convenience wrapper returning just the embedded observations.
+     */
+    fun processFrame(
+        frameBitmap: Bitmap,
+        includeThumbnails: Boolean,
+        nowMs: Long
+    ): List<EmbeddedFaceObservation> =
+        processFrameDetailed(frameBitmap, includeThumbnails, nowMs).observations
 }

@@ -439,9 +439,24 @@ object PhraseBook {
         en = "Face detector (BlazeFace Apache-2.0) is ready; commercial face-embedding model license selection is pending."
     )
 
+    val faceEmbeddingModelMissing = SpokenText(
+        hi = "चेहरा दिखा, लेकिन चेहरा पहचानने वाला एम्बेडिंग मॉडल उपलब्ध नहीं है।",
+        en = "Face detected, but the face embedding model is missing."
+    )
+
+    val faceDebugButton = SpokenText(
+        hi = "चेहरा पहचान डिबग (Face Debug)",
+        en = "Face Pipeline Debug"
+    )
+
+    val faceDebugTitle = SpokenText(
+        hi = "चेहरा पहचान डिबग",
+        en = "Face Pipeline Debug"
+    )
+
     val faceRegisterOffer = SpokenText(
-        hi = "सामने कोई नया व्यक्ति है। क्या आप उनका नाम जोड़ना चाहते हैं? हाँ, नहीं, या आज फिर मत पूछो बोलें।",
-        en = "Someone new is in front of you. Do you want to register them? Say yes, no, or don't ask again today."
+        hi = "सामने कोई नया व्यक्ति है। क्या आप उनका नाम जोड़ना चाहते हैं? हाँ या नहीं बोलें।",
+        en = "Someone new. Register them? Say yes or no."
     )
 
     val faceRegisterCapturing = SpokenText(
@@ -475,8 +490,8 @@ object PhraseBook {
     )
 
     val faceRegisterTimeout = SpokenText(
-        hi = "समय समाप्त हुआ। नाम नहीं जोड़ा गया और अस्थायी डेटा मिटा दिया गया।",
-        en = "Registration timed out. Temporary face data was discarded."
+        hi = "10 सेकंड तक कोई जवाब नहीं मिला। समय समाप्त हुआ और अस्थायी डेटा मिटा दिया गया।",
+        en = "No response for 10 seconds. Registration timed out and temporary face data was discarded."
     )
 
     fun faceRegisterConfirmName(name: String): SpokenText = SpokenText(

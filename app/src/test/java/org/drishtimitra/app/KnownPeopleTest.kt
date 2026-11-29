@@ -215,31 +215,104 @@ class KnownPeopleTest {
     }
 
     @Test
+    fun `explicit state machine transitions Idle to UnknownFaceStable to AskRegister to AwaitYesNo to AwaitName to ConfirmName to Save`() {
+        val loggedEvents = mutableListOf<String>()
+        val sm = FaceRegistrationStateMachine(
+            logger = { loggedEvents += it }
+        )
+        assertEquals(10_000L, sm.stepTimeoutMs)
+        assertEquals(FaceRegistrationStateMachine.Stage.IDLE, sm.stage)
+
+        val emb = unitVec(8, 0)
+        val candidate = StableUnknownFace(
+            trackKey = "face-track-default",
+            face = clearFace(),
+            embedding = emb,
+            direction = Direction.AHEAD,
+            distance = DistanceBand.CLOSE,
+            consecutiveFrames = 4,
+            collectedEmbeddings = listOf(emb)
+        )
+
+        // Idle -> UnknownFaceStable -> AskRegister -> AwaitYesNo
+        val offer = sm.considerUnknownFace(candidate, nowMs = 1_000L)
+        assertTrue(offer is FaceRegistrationStateMachine.Transition.SpeakAndListen)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_YES_NO, sm.stage)
+
+        // User says "yes" -> AwaitName
+        val askName = sm.onVoiceTranscript("yes", nowMs = 2_000L)
+        assertTrue(askName is FaceRegistrationStateMachine.Transition.SpeakAndListen)
+        assertEquals(FaceRegistrationStateMachine.Stage.AWAIT_NAME, sm.stage)
+
+        // User speaks name -> ConfirmName
+        val confirmName = sm.onVoiceTranscript("Priya", nowMs = 3_500L)
+        assertTrue(confirmName is FaceRegistrationStateMachine.Transition.SpeakAndListen)
+        assertEquals(FaceRegistrationStateMachine.Stage.CONFIRM_NAME, sm.stage)
+
+        // User confirms "yes" -> Save -> Idle
+        val saveTransition = sm.onVoiceTranscript("yes", nowMs = 5_000L)
+        assertTrue(saveTransition is FaceRegistrationStateMachine.Transition.CompleteRegistration)
+        val completed = saveTransition as FaceRegistrationStateMachine.Transition.CompleteRegistration
+        assertEquals("Priya", completed.name)
+        assertEquals(FaceRegistrationStateMachine.Stage.IDLE, sm.stage)
+
+        assertEquals(
+            listOf(
+                FaceRegistrationStateMachine.Stage.IDLE,
+                FaceRegistrationStateMachine.Stage.UNKNOWN_FACE_STABLE,
+                FaceRegistrationStateMachine.Stage.ASK_REGISTER,
+                FaceRegistrationStateMachine.Stage.AWAIT_YES_NO,
+                FaceRegistrationStateMachine.Stage.AWAIT_NAME,
+                FaceRegistrationStateMachine.Stage.CONFIRM_NAME,
+                FaceRegistrationStateMachine.Stage.SAVE,
+                FaceRegistrationStateMachine.Stage.IDLE
+            ),
+            sm.transitionHistory
+        )
+        assertTrue(loggedEvents.isNotEmpty())
+    }
+
+    @Test
     fun `registration state machine handles no and dont ask today and timeout and name retry`() {
         val sm = FaceRegistrationStateMachine(targetEmbeddingsCount = 2, stepTimeoutMs = 10_000L)
-        val emb = unitVec(8, 1)
+        val emb1 = unitVec(8, 1)
         val candidate1 = StableUnknownFace(
             trackKey = "track-A",
             face = clearFace(),
-            embedding = emb,
+            embedding = emb1,
             direction = Direction.AHEAD,
             distance = DistanceBand.CLOSE,
             consecutiveFrames = 4
         )
 
-        // Case 1: User says "नहीं" -> zeros temporary embedding and returns to Idle
+        // Case 1: User says "नहीं" -> zeros temporary embedding, returns to Idle,
+        // and suppresses re-asking for THAT person for the session (even with a new trackKey)
         sm.considerUnknownFace(candidate1, nowMs = 1_000L)
         val offeringBuffer = (sm.state as FaceRegistrationStateMachine.State.OfferingRegistration).initialEmbedding
         val declined = sm.onVoiceTranscript("नहीं", nowMs = 2_000L)
         assertTrue(declined is FaceRegistrationStateMachine.Transition.SpeakOnly)
         assertTrue("Temporary embedding buffer must be zeroed immediately on decline", offeringBuffer.all { it == 0f })
         assertTrue(sm.state is FaceRegistrationStateMachine.State.Idle)
+        assertTrue(sm.isPersonDeclinedInSession("track-A-reentered", emb1))
+        val reenteredSamePerson = sm.considerUnknownFace(
+            candidate1.copy(trackKey = "track-A-reentered", embedding = emb1.copyOf()),
+            nowMs = 2_500L
+        )
+        assertTrue(
+            "Declining with 'no' must suppress re-asking for that same person for the session",
+            reenteredSamePerson is FaceRegistrationStateMachine.Transition.None
+        )
 
-        // Case 2: Name retry + caregiver typed fallback
-        val candidate2 = candidate1.copy(trackKey = "track-B")
+        // Case 2: A DIFFERENT person (emb2) is offered registration; tests name retry + caregiver typed fallback
+        val emb2 = unitVec(8, 2)
+        val candidate2 = candidate1.copy(
+            trackKey = "track-B",
+            embedding = emb2,
+            collectedEmbeddings = listOf(emb2)
+        )
         sm.considerUnknownFace(candidate2, nowMs = 3_000L)
         sm.onVoiceTranscript("yes", nowMs = 3_500L)
-        sm.onFrameDuringCapture(emb, null, nowMs = 4_000L)
+        sm.onFrameDuringCapture(emb2, null, nowMs = 4_000L)
         assertTrue(sm.state is FaceRegistrationStateMachine.State.AwaitingName)
 
         // Misrecognized name ("मोहन") -> user says "नहीं" on confirmation -> retries name
@@ -265,31 +338,77 @@ class KnownPeopleTest {
         assertEquals("अमित कुमार", typedCompletion!!.name)
         assertTrue(sm.state is FaceRegistrationStateMachine.State.Idle)
 
-        // Case 3: Timeout zeros temporary embeddings
-        val candidate3 = candidate1.copy(trackKey = "track-C")
+        // Case 3: 10-second silence timeout zeros temporary embeddings and speaks timeout message
+        val emb3 = unitVec(8, 3)
+        val candidate3 = candidate1.copy(
+            trackKey = "track-C",
+            embedding = emb3,
+            collectedEmbeddings = listOf(emb3)
+        )
         sm.considerUnknownFace(candidate3, nowMs = 20_000L)
         val timeoutBuffer = (sm.state as FaceRegistrationStateMachine.State.OfferingRegistration).initialEmbedding
-        val timeoutTransition = sm.checkTimeout(nowMs = 35_000L)
+        val timeoutTransition = sm.checkTimeout(nowMs = 30_000L)
         assertTrue(timeoutTransition is FaceRegistrationStateMachine.Transition.SpeakOnly)
+        assertEquals(
+            PhraseBook.faceRegisterTimeout,
+            (timeoutTransition as FaceRegistrationStateMachine.Transition.SpeakOnly).message
+        )
         assertTrue(timeoutBuffer.all { it == 0f })
         assertTrue(sm.state is FaceRegistrationStateMachine.State.Idle)
 
         // Case 4: "आज फिर मत पूछो" / "don't ask again today" suppresses all future offers for 24h
-        val candidate4 = candidate1.copy(trackKey = "track-D")
+        val emb4 = unitVec(8, 4)
+        val candidate4 = candidate1.copy(
+            trackKey = "track-D",
+            embedding = emb4,
+            collectedEmbeddings = listOf(emb4)
+        )
         sm.considerUnknownFace(candidate4, nowMs = 40_000L)
         sm.onVoiceTranscript("आज फिर मत पूछो", nowMs = 41_000L)
         assertTrue(sm.isSuppressed(nowMs = 50_000L))
-        val suppressedOffer = sm.considerUnknownFace(candidate1.copy(trackKey = "track-E"), nowMs = 50_000L)
+        val emb5 = unitVec(8, 5)
+        val suppressedOffer = sm.considerUnknownFace(
+            candidate1.copy(trackKey = "track-E", embedding = emb5, collectedEmbeddings = listOf(emb5)),
+            nowMs = 50_000L
+        )
         assertTrue(suppressedOffer is FaceRegistrationStateMachine.Transition.None)
 
         // Case 5: Interrupted by another voice command zeros temporary embeddings immediately
-        val candidate5 = candidate1.copy(trackKey = "track-F")
+        val candidate5 = candidate1.copy(
+            trackKey = "track-F",
+            embedding = emb5,
+            collectedEmbeddings = listOf(emb5)
+        )
         val smInterrupt = FaceRegistrationStateMachine(targetEmbeddingsCount = 2, stepTimeoutMs = 10_000L)
         smInterrupt.considerUnknownFace(candidate5, nowMs = 60_000L)
         val interruptBuffer = (smInterrupt.state as FaceRegistrationStateMachine.State.OfferingRegistration).initialEmbedding
         smInterrupt.cancelAndDiscard()
         assertTrue(interruptBuffer.all { it == 0f })
         assertTrue(smInterrupt.state is FaceRegistrationStateMachine.State.Idle)
+    }
+
+    @Test
+    fun `face pipeline runner runs detector when embedder is missing and flags embedderMissing`() {
+        val fakeDetector = object : org.drishtimitra.app.vision.FaceDetectorEngine {
+            override val modelDescription: String = "FakeFaceDetector"
+            override fun detectFaces(bitmap: Bitmap): List<DetectedFace> = listOf(clearFace())
+            override fun close() = Unit
+        }
+        val missingEmbedder = org.drishtimitra.app.vision.UnconfiguredCommercialFaceEmbedder()
+        val runner = org.drishtimitra.app.vision.FacePipelineRunner(
+            faceDetectorProvider = { fakeDetector },
+            faceEmbedderProvider = { missingEmbedder }
+        )
+
+        assertTrue(
+            "FacePipelineRunner must run face detector even when embedder is missing so missing-model warning can be spoken",
+            runner.shouldRun(
+                knownPeopleEnabled = true,
+                hasPersonDetection = true,
+                registrationCapturing = false,
+                nowMs = 5_000L
+            )
+        )
     }
 
     @Test

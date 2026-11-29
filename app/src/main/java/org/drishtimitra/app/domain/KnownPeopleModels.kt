@@ -89,7 +89,8 @@ data class StableUnknownFace(
     val direction: Direction,
     val distance: DistanceBand,
     val consecutiveFrames: Int,
-    val thumbnailJpeg: ByteArray? = null
+    val thumbnailJpeg: ByteArray? = null,
+    val collectedEmbeddings: List<FloatArray> = listOf(embedding)
 )
 
 /**
@@ -97,5 +98,9 @@ data class StableUnknownFace(
  */
 data class FaceTrackingSnapshot(
     val announcements: List<RecognizedPersonAnnouncement>,
-    val stableUnknownCandidate: StableUnknownFace?
+    val stableUnknownCandidate: StableUnknownFace?,
+    val lastEvaluatedSimilarity: Float? = null,
+    val lastMatchedPersonName: String? = null,
+    val activeTracksCount: Int = 0,
+    val hasStabilizingUnknownFace: Boolean = false
 )
